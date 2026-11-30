@@ -1,18 +1,26 @@
-name: GitHub Actions Security Analysis
+name: Security
 
 on:
   push:
     branches:
       - master
+    paths:
+      - ".github/workflows/**"
   pull_request:
     branches:
-      - master
+      - "**"
+    paths:
+      - ".github/workflows/**"
 
 permissions: {}
 
+concurrency:
+  group: security-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   zizmor:
-    name: zizmor
+    name: Scan GitHub Actions workflows
     runs-on: ubuntu-latest
     permissions:
       security-events: write
@@ -25,4 +33,4 @@ jobs:
           persist-credentials: false
 
       - name: Run zizmor
-        uses: zizmorcore/zizmor-action@45d7276c9ca790aabd705e31ca99c6185c3e76dd # v0.8.1
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
