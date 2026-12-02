@@ -146,10 +146,11 @@ func PackageDenyPolicy() *schema.Resource {
 				Default:     nil,
 			},
 			"package_query": {
-				Type:         schema.TypeString,
-				Description:  "The query to match the packages to be blocked.",
-				Required:     true,
-				ValidateFunc: validation.StringIsNotEmpty,
+				Type:             schema.TypeString,
+				Description:      "The query to match the packages to be blocked. Cloudsmith stores the query in lowercase. A change in letter case alone doesn't update the policy.",
+				Required:         true,
+				ValidateFunc:     validation.StringIsNotEmpty,
+				DiffSuppressFunc: util.SuppressCaseDifference,
 			},
 			"enabled": {
 				Type:        schema.TypeBool,

@@ -14,6 +14,7 @@
 
 * **resource:** `cloudsmith_api_key_rule` supports `enforce_refresh` again. Cloudsmith restored automatic API key rotation, so the setting is no longer deprecated, `true` is accepted, and it is sent to the API on create and update. Omitting it leaves the rule's current setting unchanged.
 * **docs:** Add a description and example usage for `cloudsmith_api_key_rule`.
+* **resource:** `cloudsmith_package_deny_policy` ignores a difference in letter case in `package_query`. Cloudsmith stores the query in lowercase. Before, a query with capitals such as `format:npm AND name:^Example` showed an in-place update on every plan.
 
 ## v0.0.90
 

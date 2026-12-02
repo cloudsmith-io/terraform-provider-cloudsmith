@@ -39,7 +39,7 @@ resource "cloudsmith_package_deny_policy" "my_package_deny_policy" {
 ### Required
 
 - `namespace` (String) Namespace to which this package deny policy belongs.
-- `package_query` (String) The query to match the packages to be blocked.
+- `package_query` (String) The query to match the packages to be blocked. Cloudsmith stores the query in lowercase. A change in letter case alone doesn't update the policy.
 
 ### Optional
 
