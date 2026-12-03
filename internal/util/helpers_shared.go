@@ -22,6 +22,13 @@ func BuildQueryString(set *schema.Set) string {
 	return query.String()
 }
 
+// SuppressCaseDifference is a schema.SchemaDiffSuppressFunc that ignores a
+// change in letter case only. Use it for an attribute whose value the API
+// stores in a different case than the configuration.
+func SuppressCaseDifference(_, oldValue, newValue string, _ *schema.ResourceData) bool {
+	return strings.EqualFold(oldValue, newValue)
+}
+
 // RetentionMaxBytes is the largest retention size accepted by the API.
 const RetentionMaxBytes int64 = 21474836480
 
