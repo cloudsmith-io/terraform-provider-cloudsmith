@@ -13,6 +13,9 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+    env:
+      CLOUDSMITH_DEPS: ${{ secrets.CLOUDSMITH_DEPS_API_HOST != '' }}
     steps:
       -
         name: Checkout
@@ -28,6 +31,15 @@ jobs:
         with:
           go-version-file: 'go.mod'
           cache: false
+      - name: Resolve Go modules through Cloudsmith
+        if: env.CLOUDSMITH_DEPS == 'true'
+        uses: $/.github/actions/cloudsmith-goproxy
+        with:
+          api-host: ${{ secrets.CLOUDSMITH_DEPS_API_HOST }}
+          workspace: ${{ secrets.CLOUDSMITH_DEPS_ORG }}
+          repository: ${{ secrets.CLOUDSMITH_DEPS_REPO }}
+          service-slug: ${{ secrets.CLOUDSMITH_DEPS_SERVICE_SLUG }}
+          goproxy-domain: ${{ secrets.CLOUDSMITH_DEPS_GOPROXY_DOMAIN }}
       -
         name: Import GPG key
         id: import_gpg

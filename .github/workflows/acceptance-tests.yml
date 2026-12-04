@@ -31,6 +31,11 @@ jobs:
     outputs:
       pkgs: ${{ steps.list.outputs.pkgs }}
     timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      CLOUDSMITH_DEPS: ${{ secrets.CLOUDSMITH_DEPS_API_HOST != '' }}
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
@@ -40,6 +45,15 @@ jobs:
       with:
         go-version-file: 'go.mod'
       id: go
+    - name: Resolve Go modules through Cloudsmith
+      if: env.CLOUDSMITH_DEPS == 'true'
+      uses: $/.github/actions/cloudsmith-goproxy
+      with:
+        api-host: ${{ secrets.CLOUDSMITH_DEPS_API_HOST }}
+        workspace: ${{ secrets.CLOUDSMITH_DEPS_ORG }}
+        repository: ${{ secrets.CLOUDSMITH_DEPS_REPO }}
+        service-slug: ${{ secrets.CLOUDSMITH_DEPS_SERVICE_SLUG }}
+        goproxy-domain: ${{ secrets.CLOUDSMITH_DEPS_GOPROXY_DOMAIN }}
     - name: Create test matrix
       id: list
       run: |

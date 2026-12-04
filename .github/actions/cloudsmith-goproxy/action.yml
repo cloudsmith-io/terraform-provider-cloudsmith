@@ -1,0 +1,41 @@
+name: Resolve Go modules through Cloudsmith
+description: Install the Cloudsmith CLI and set GOPROXY to a Cloudsmith repository, with a token from GitHub Actions OIDC. Run it after Go is installed.
+
+inputs:
+  api-host:
+    description: Cloudsmith API host, without a scheme.
+    required: true
+  workspace:
+    description: Cloudsmith workspace that owns the repository.
+    required: true
+  repository:
+    description: Cloudsmith repository that serves the Go modules.
+    required: true
+  service-slug:
+    description: Cloudsmith service account that trusts the GitHub Actions OIDC token of this repository.
+    required: true
+  goproxy-domain:
+    description: Cloudsmith domain that serves the Go module proxy protocol.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Install the Cloudsmith CLI
+      uses: cloudsmith-io/cloudsmith-cli-action@3efe6b9471642fbe111d3dd158894310b3457e56 # v3.4.1
+
+    # The settings stay in this step. The provider and its tests read CLOUDSMITH_* from the job environment.
+    - name: Set GOPROXY
+      shell: bash
+      env:
+        CLOUDSMITH_API_HOST: https://${{ inputs.api-host }}
+        CLOUDSMITH_ORG: ${{ inputs.workspace }}
+        CLOUDSMITH_SERVICE_SLUG: ${{ inputs.service-slug }}
+        CLOUDSMITH_OIDC_AUDIENCE: https://github.com/${{ github.repository_owner }}
+        GOPROXY_REPOSITORY: ${{ inputs.repository }}
+        GOPROXY_DOMAIN: ${{ inputs.goproxy-domain }}
+      run: |
+        set -o pipefail
+        token="$(cloudsmith credential-helper generic | jq -r .password)"
+        echo "::add-mask::${token}"
+        go env -w "GOPROXY=https://token:${token}@${GOPROXY_DOMAIN}/${CLOUDSMITH_ORG}/${GOPROXY_REPOSITORY}/"
