@@ -22,7 +22,8 @@ runs:
   using: composite
   steps:
     - name: Install the Cloudsmith CLI
-      uses: cloudsmith-io/cloudsmith-cli-action@3efe6b9471642fbe111d3dd158894310b3457e56 # v3.4.1
+      id: cli
+      uses: $/.github/actions/install-cloudsmith-cli
 
     # The settings stay in this step. The provider and its tests read CLOUDSMITH_* from the job environment.
     - name: Set GOPROXY
@@ -34,8 +35,9 @@ runs:
         CLOUDSMITH_OIDC_AUDIENCE: https://github.com/${{ github.repository_owner }}
         GOPROXY_REPOSITORY: ${{ inputs.repository }}
         GOPROXY_DOMAIN: ${{ inputs.goproxy-domain }}
+        CLOUDSMITH_CLI: ${{ steps.cli.outputs.executable }}
       run: |
         set -o pipefail
-        token="$(cloudsmith credential-helper generic | jq -r .password)"
+        token="$("${CLOUDSMITH_CLI}" credential-helper generic | jq -r .password)"
         echo "::add-mask::${token}"
         go env -w "GOPROXY=https://token:${token}@${GOPROXY_DOMAIN}/${CLOUDSMITH_ORG}/${GOPROXY_REPOSITORY}/"
