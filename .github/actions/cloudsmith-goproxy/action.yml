@@ -1,3 +1,6 @@
+# Copyright Cloudsmith Ltd 2026
+# SPDX-License-Identifier: MPL-2.0
+
 name: Resolve Go modules through Cloudsmith
 description: Install the Cloudsmith CLI and set GOPROXY to a Cloudsmith repository, with a token from GitHub Actions OIDC. Run it after Go is installed.
 

@@ -1,3 +1,6 @@
+# Copyright Cloudsmith Ltd 2026
+# SPDX-License-Identifier: MPL-2.0
+
 name: Install the Cloudsmith CLI
 description: Install a pinned Cloudsmith CLI with the verified Cloudsmith installer. Do not change PATH or configure authentication.
 
