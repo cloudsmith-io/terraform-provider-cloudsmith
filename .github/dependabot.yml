@@ -44,3 +44,25 @@ updates:
         update-types:
           - "minor"
           - "patch"
+  - package-ecosystem: "docker"
+    cooldown:
+      default-days: 7
+    directory: "/.oss-scanner"
+    schedule:
+      interval: "weekly"
+    groups:
+      docker-all:
+        patterns: ["*"]
+        update-types:
+          - "minor"
+          - "patch"
+      docker-major:
+        patterns: ["*"]
+        update-types:
+          - "major"
+      docker-security:
+        applies-to: security-updates
+        patterns: ["*"]
+        update-types:
+          - "minor"
+          - "patch"
