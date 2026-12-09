@@ -16,12 +16,10 @@ on:
       - go.sum
       - '**.go'
       - .github/workflows/acceptance-tests.yml
-
 concurrency:
   group: acceptance-tests
   cancel-in-progress: false
   queue: max
-
 permissions:
   contents: read
 jobs:
@@ -37,48 +35,53 @@ jobs:
     env:
       CLOUDSMITH_DEPS: ${{ secrets.CLOUDSMITH_DEPS_API_HOST != '' }}
     steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      with:
-        persist-credentials: false
-    - name: Install Go
-      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-      with:
-        go-version-file: 'go.mod'
-      id: go
-    - name: Resolve Go modules through Cloudsmith
-      if: env.CLOUDSMITH_DEPS == 'true'
-      uses: $/.github/actions/cloudsmith-goproxy
-      with:
-        api-host: ${{ secrets.CLOUDSMITH_DEPS_API_HOST }}
-        workspace: ${{ secrets.CLOUDSMITH_DEPS_ORG }}
-        repository: ${{ secrets.CLOUDSMITH_DEPS_REPO }}
-        service-slug: ${{ secrets.CLOUDSMITH_DEPS_SERVICE_SLUG }}
-        goproxy-domain: ${{ secrets.CLOUDSMITH_DEPS_GOPROXY_DOMAIN }}
-    - name: Create test matrix
-      id: list
-      run: |
-        #!/usr/bin/env bash
-        set -euo pipefail
-        pkgs=$(go list -f '{{if or .TestGoFiles .XTestGoFiles}}{{.ImportPath}}{{end}}' ./... | \
-        jq -Rnc --arg mod "$(go list -m)" '[inputs | select(length > 0)
-        | (ltrimstr($mod) | ltrimstr("/")) as $dir
-        | {pkg: ., dir: (if $dir == "" then "." else $dir end), name: (if $dir == "" then "root" else $dir | gsub("/"; "-") end)}]')
-        echo pkgs="$pkgs" >> "$GITHUB_OUTPUT"
-    - name: Compile test binaries
-      id: compile
-      env:
-        PKGS: ${{ steps.list.outputs.pkgs }}
-      run: |
-        #!/usr/bin/env bash
-        set -euo pipefail
-        mkdir -p testbin
-        for row in $(echo "$PKGS" | jq -r '.[] | "\(.pkg)=\(.name)"'); do
-          CGO_ENABLED=0 go test -c -o "testbin/${row#*=}.test" "${row%%=*}"
-        done
-    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 #v7.1.0
-      with:
-        name: testbin
-        path: testbin
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: 'go.mod'
+        id: go
+      - name: Resolve Go modules through Cloudsmith
+        if: env.CLOUDSMITH_DEPS == 'true'
+        uses: $/.github/actions/cloudsmith-goproxy
+        with:
+          api-host: ${{ secrets.CLOUDSMITH_DEPS_API_HOST }}
+          workspace: ${{ secrets.CLOUDSMITH_DEPS_ORG }}
+          repository: ${{ secrets.CLOUDSMITH_DEPS_REPO }}
+          service-slug: ${{ secrets.CLOUDSMITH_DEPS_SERVICE_SLUG }}
+          goproxy-domain: ${{ secrets.CLOUDSMITH_DEPS_GOPROXY_DOMAIN }}
+      - name: Create test matrix
+        id: list
+        run: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          # Only emit repo-relative paths: job outputs containing anything that matches a secret
+          # value (e.g. the org name inside a github.com/<org>/... import path) are dropped by
+          # GitHub, which would leave the matrix empty.
+          pkgs=$(go list -f '{{if or .TestGoFiles .XTestGoFiles}}{{.ImportPath}}{{end}}' ./... | \
+          jq -Rnc --arg mod "$(go list -m)" '[inputs | select(length > 0)
+          | (ltrimstr($mod) | ltrimstr("/")) as $dir
+          | {dir: (if $dir == "" then "." else $dir end), name: (if $dir == "" then "root" else $dir | gsub("/"; "-") end)}]')
+          echo pkgs="$pkgs" >> "$GITHUB_OUTPUT"
+      - name: Compile test binaries
+        id: compile
+        env:
+          PKGS: ${{ steps.list.outputs.pkgs }}
+        run: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          mkdir -p testbin
+          for row in $(echo "$PKGS" | jq -r '.[] | "\(.dir)=\(.name)"'); do
+            dir="${row%%=*}"
+            [ "$dir" = "." ] || dir="./$dir"
+            CGO_ENABLED=0 go test -c -o "testbin/${row#*=}.test" "$dir"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 #v7.0.2
+        with:
+          name: testbin
+          path: testbin
   test:
     needs: generate
     # ubuntu-slim caps jobs at 15 minutes; the largest packages run their tests serially
@@ -92,31 +95,31 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.generate.outputs.pkgs) }}
     steps:
-     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-       with:
-         persist-credentials: false
-     - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-       with:
-         name: testbin
-         path: testbin
-     - name: Install Terraform
-       uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
-       with:
-         terraform_wrapper: false
-     - run: chmod +x "testbin/${MATRIX_NAME}.test"
-       env:
-         MATRIX_NAME: ${{ matrix.name }}
-     - name: Run ${{ matrix.pkg }}
-       run: |
-         #!/usr/bin/env bash
-         set -euo pipefail
-         # run from the package directory, as go test does, so relative testdata paths resolve
-         bin="$PWD/testbin/${MATRIX_NAME}.test"
-         cd "$MATRIX_DIR"
-         TF_ACC=1 TF_ACC_TERRAFORM_PATH=$(which terraform) "$bin" -test.v -test.parallel 32
-       env:
-         MATRIX_NAME: ${{ matrix.name }}
-         MATRIX_DIR: ${{ matrix.dir }}
-         CLOUDSMITH_API_KEY: ${{ secrets.CLOUDSMITH_API_KEY }}
-         CLOUDSMITH_NAMESPACE: terraform-provider-testing
-         CLOUDSMITH_ACC_GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: testbin
+          path: testbin
+      - name: Install Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_wrapper: false
+      - run: chmod +x "testbin/${MATRIX_NAME}.test"
+        env:
+          MATRIX_NAME: ${{ matrix.name }}
+      - name: Run ${{ matrix.dir }}
+        run: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          # run from the package directory, as go test does, so relative testdata paths resolve
+          bin="$PWD/testbin/${MATRIX_NAME}.test"
+          cd "$MATRIX_DIR"
+          TF_ACC=1 TF_ACC_TERRAFORM_PATH=$(which terraform) "$bin" -test.v -test.parallel 32
+        env:
+          MATRIX_NAME: ${{ matrix.name }}
+          MATRIX_DIR: ${{ matrix.dir }}
+          CLOUDSMITH_API_KEY: ${{ secrets.CLOUDSMITH_API_KEY }}
+          CLOUDSMITH_NAMESPACE: terraform-provider-testing
+          CLOUDSMITH_ACC_GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
