@@ -27,7 +27,7 @@ runs:
     # configure-environment false keeps the CLI off PATH and CLOUDSMITH_* out of the job environment.
     - name: Install the Cloudsmith CLI and get a token
       id: cli
-      uses: cloudsmith-io/cloudsmith-cli-action@4e28851a6a46749b89079390896177df331177f3 # unreleased, cloudsmith-cli-action#68
+      uses: cloudsmith-io/cloudsmith-cli-action@b8b25737af58a0fbd0123926518dd334d23c4d5c # v3.5.0
       with:
         api-host: ${{ inputs.api-host }}
         oidc-namespace: ${{ inputs.workspace }}
