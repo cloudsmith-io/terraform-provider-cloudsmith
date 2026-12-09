@@ -1,0 +1,45 @@
+# Copyright Cloudsmith Ltd 2026
+# SPDX-License-Identifier: MPL-2.0
+
+name: Resolve Go modules through Cloudsmith
+description: Install the Cloudsmith CLI and set GOPROXY to a Cloudsmith repository, with a token from GitHub Actions OIDC. Run it after Go is installed.
+
+inputs:
+  api-host:
+    description: Cloudsmith API host, without a scheme.
+    required: true
+  workspace:
+    description: Cloudsmith workspace that owns the repository.
+    required: true
+  repository:
+    description: Cloudsmith repository that serves the Go modules.
+    required: true
+  service-slug:
+    description: Cloudsmith service account that trusts the GitHub Actions OIDC token of this repository.
+    required: true
+  goproxy-domain:
+    description: Cloudsmith domain that serves the Go module proxy protocol.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # configure-environment false keeps the CLI off PATH and CLOUDSMITH_* out of the job environment.
+    - name: Install the Cloudsmith CLI and get a token
+      id: cli
+      uses: cloudsmith-io/cloudsmith-cli-action@b8b25737af58a0fbd0123926518dd334d23c4d5c # v3.5.0
+      with:
+        api-host: ${{ inputs.api-host }}
+        oidc-namespace: ${{ inputs.workspace }}
+        oidc-service-slug: ${{ inputs.service-slug }}
+        export-auth-token: "true"
+        configure-environment: "false"
+
+    - name: Set GOPROXY
+      shell: bash
+      env:
+        CLOUDSMITH_ORG: ${{ inputs.workspace }}
+        GOPROXY_REPOSITORY: ${{ inputs.repository }}
+        GOPROXY_DOMAIN: ${{ inputs.goproxy-domain }}
+        CLOUDSMITH_TOKEN: ${{ steps.cli.outputs.oidc-token }}
+      run: go env -w "GOPROXY=https://token:${CLOUDSMITH_TOKEN}@${GOPROXY_DOMAIN}/${CLOUDSMITH_ORG}/${GOPROXY_REPOSITORY}/"
