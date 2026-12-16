@@ -4,7 +4,7 @@ go 1.26.10
 
 require (
 	github.com/cloudsmith-io/cloudsmith-api-go v0.0.66
-	github.com/cloudsmith-io/cloudsmith-go-v2 v0.0.0-20261109121136-faf252b57156
+	github.com/cloudsmith-io/cloudsmith-go-v2 v0.0.0-20261216153348-3f6a4d79400b
 	github.com/hashicorp/copywrite v0.25.3
 	github.com/hashicorp/go-cty v1.5.0
 	github.com/hashicorp/terraform-plugin-docs v0.25.0

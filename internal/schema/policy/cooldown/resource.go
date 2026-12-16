@@ -1,0 +1,455 @@
+// Copyright Cloudsmith Ltd 2026
+// SPDX-License-Identifier: MPL-2.0
+
+// Package cooldown implements cloudsmith_cooldown_policy, which manages a
+// cooldown policy through the API's cooldown guide endpoints instead of raw
+// Rego.
+package cooldown
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"sort"
+	"strings"
+
+	"github.com/cloudsmith-io/cloudsmith-go-v2/models/apierrors"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/customdiff"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/validation"
+
+	"github.com/cloudsmith-io/terraform-provider-cloudsmith/internal/util"
+)
+
+// Server-side minimum for cooldown_days (MIN_COOLDOWN_DAYS in the API).
+const minCooldownDays = 1
+
+func importCooldownPolicy(_ context.Context, d *schema.ResourceData, _ interface{}) ([]*schema.ResourceData, error) {
+	parts := strings.SplitN(d.Id(), ".", 2)
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		return nil, fmt.Errorf(
+			"invalid import ID, must be of the form <workspace>.<policy_slug_perm>, got: %s", d.Id(),
+		)
+	}
+	_ = d.Set("workspace", parts[0])
+	d.SetId(parts[1])
+	return []*schema.ResourceData{d}, nil
+}
+
+func resourceCooldownPolicyCreate(ctx context.Context, d *schema.ResourceData, m interface{}) diag.Diagnostics {
+	pc := m.(*util.ProviderConfig)
+	workspace := util.RequiredString(d, "workspace")
+
+	body := guideWrite{Enabled: d.Get("enabled").(bool), Variables: expandVariables(d)}
+	// Only send name and description when they are in config, so the server
+	// fills in its defaults otherwise.
+	if v := d.GetRawConfig().GetAttr("name"); v.IsKnown() && !v.IsNull() {
+		name := v.AsString()
+		body.Name = &name
+	}
+	if v := d.GetRawConfig().GetAttr("description"); v.IsKnown() && !v.IsNull() {
+		setDescription(&body, v.AsString())
+	}
+
+	saved, err := createGuide(ctx, pc, workspace, body)
+	if err != nil {
+		summary := fmt.Sprintf("creating cooldown policy in workspace %q: %s", workspace, formatError(err))
+		if statusCode(err) == http.StatusConflict {
+			// A workspace holds one index-applicable policy, so the usual
+			// cause is a cooldown policy made outside Terraform.
+			return diag.Diagnostics{{
+				Severity: diag.Error,
+				Summary:  summary,
+				Detail: "If the workspace already has a cooldown policy, import it instead of creating one: " +
+					fmt.Sprintf("terraform import cloudsmith_cooldown_policy.<name> %s.<policy_slug_perm>", workspace),
+			}}
+		}
+		return diag.Diagnostics{{Severity: diag.Error, Summary: summary}}
+	}
+	if saved.SlugPerm == "" {
+		return diag.Errorf("creating cooldown policy in workspace %q: the response had no slug_perm", workspace)
+	}
+	d.SetId(saved.SlugPerm)
+	return append(warningDiags(saved.Warnings), resourceCooldownPolicyRead(ctx, d, m)...)
+}
+
+func resourceCooldownPolicyRead(ctx context.Context, d *schema.ResourceData, m interface{}) diag.Diagnostics {
+	pc := m.(*util.ProviderConfig)
+	workspace := util.RequiredString(d, "workspace")
+
+	guide, err := readGuide(ctx, pc, workspace, d.Id())
+	if err != nil {
+		if statusCode(err) == http.StatusNotFound {
+			// Also returned when index controls are off for the workspace;
+			// the API doesn't let the two cases be told apart.
+			d.SetId("")
+			return nil
+		}
+		return readErrorDiags(workspace, d.Id(), err)
+	}
+
+	_ = d.Set("slug_perm", d.Id())
+	_ = d.Set("name", guide.Name)
+	description := ""
+	if guide.Description != nil {
+		description = *guide.Description
+	}
+	_ = d.Set("description", description)
+	_ = d.Set("enabled", guide.Enabled)
+	flattenVariables(d, guide.Variables)
+	return nil
+}
+
+func resourceCooldownPolicyUpdate(ctx context.Context, d *schema.ResourceData, m interface{}) diag.Diagnostics {
+	pc := m.(*util.ProviderConfig)
+	workspace := util.RequiredString(d, "workspace")
+
+	// Always send the whole body: the server keeps whatever a PUT omits.
+	name := d.Get("name").(string)
+	body := guideWrite{
+		Name:      &name,
+		Enabled:   d.Get("enabled").(bool),
+		Variables: expandVariables(d),
+	}
+	// Prefer the config value: d.Get falls back to state for "", which is how
+	// a user clears the description.
+	description := d.Get("description").(string)
+	if v := d.GetRawConfig().GetAttr("description"); v.IsKnown() && !v.IsNull() {
+		description = v.AsString()
+	}
+	setDescription(&body, description)
+
+	saved, err := updateGuide(ctx, pc, workspace, d.Id(), body)
+	if err != nil {
+		return diag.Errorf("updating cooldown policy %q in workspace %q: %s", d.Id(), workspace, formatError(err))
+	}
+	return append(warningDiags(saved.Warnings), resourceCooldownPolicyRead(ctx, d, m)...)
+}
+
+func resourceCooldownPolicyDelete(ctx context.Context, d *schema.ResourceData, m interface{}) diag.Diagnostics {
+	pc := m.(*util.ProviderConfig)
+	workspace := util.RequiredString(d, "workspace")
+
+	_, err := pc.V2ApiClient.Workspaces.WorkspacesPoliciesDestroy(ctx, d.Id(), workspace)
+	if err != nil && !apierrors.IsNotFound(err) {
+		return diag.Errorf("deleting cooldown policy %q in workspace %q: %s", d.Id(), workspace, util.FormatV2APIError(err))
+	}
+	return nil
+}
+
+// setDescription maps an empty description to null, which is how the API
+// stores "no description"; it rejects an empty string.
+func setDescription(body *guideWrite, description string) {
+	if description == "" {
+		body.DescriptionNull = true
+		return
+	}
+	body.Description = &description
+}
+
+func readErrorDiags(workspace, slugPerm string, err error) diag.Diagnostics {
+	summary := fmt.Sprintf("reading cooldown policy %q in workspace %q: %s", slugPerm, workspace, formatError(err))
+	// A 409 is either guide_read_conflict or index_policy_exists. The body
+	// carries no code for either, but the detail says which.
+	if statusCode(err) == http.StatusConflict {
+		return diag.Diagnostics{{
+			Severity: diag.Error,
+			Summary:  summary,
+			Detail: "If the policy's Rego was changed outside the cooldown guide, its settings can't be read back. " +
+				"Restore the policy in the Cloudsmith UI, or remove it from state with `terraform state rm` " +
+				"and manage it with cloudsmith_policy instead.",
+		}}
+	}
+	return diag.Diagnostics{{Severity: diag.Error, Summary: summary}}
+}
+
+func warningDiags(warnings []guideWarning) diag.Diagnostics {
+	var diags diag.Diagnostics
+	for _, w := range warnings {
+		detail := fmt.Sprintf("field: %s", w.Field)
+		if w.Format != "" {
+			detail += fmt.Sprintf(", format: %s", w.Format)
+		}
+		if w.Value != "" {
+			detail += fmt.Sprintf(", value: %q", w.Value)
+		}
+		if w.Code != "" {
+			detail += fmt.Sprintf(" (%s)", w.Code)
+		}
+		diags = append(diags, diag.Diagnostic{Severity: diag.Warning, Summary: w.Message, Detail: detail})
+	}
+	return diags
+}
+
+func expandVariables(d *schema.ResourceData) guideVariables {
+	vars := guideVariables{
+		CooldownDays:          d.Get("cooldown_days").(int),
+		IncludedFormats:       stringSet(d.Get("included_formats")),
+		IncludedRepositories:  stringSet(d.Get("included_repositories")),
+		ExcludedRepositories:  stringSet(d.Get("excluded_repositories")),
+		IncludeCachedPackages: d.Get("include_cached_packages").(bool),
+		ExemptPackagePrefixes: map[string][]string{},
+		ExemptPackageNames:    map[string][]string{},
+		ExemptPackageVersions: map[string]map[string][]string{},
+	}
+	for _, raw := range d.Get("exempt_package_prefixes").(*schema.Set).List() {
+		block := raw.(map[string]interface{})
+		vars.ExemptPackagePrefixes[block["format"].(string)] = stringSet(block["prefixes"])
+	}
+	for _, raw := range d.Get("exempt_package_names").(*schema.Set).List() {
+		block := raw.(map[string]interface{})
+		vars.ExemptPackageNames[block["format"].(string)] = stringSet(block["names"])
+	}
+	for _, raw := range d.Get("exempt_package_versions").(*schema.Set).List() {
+		block := raw.(map[string]interface{})
+		format := block["format"].(string)
+		if vars.ExemptPackageVersions[format] == nil {
+			vars.ExemptPackageVersions[format] = map[string][]string{}
+		}
+		vars.ExemptPackageVersions[format][block["package"].(string)] = stringSet(block["versions"])
+	}
+	return vars
+}
+
+func flattenVariables(d *schema.ResourceData, vars guideVariables) {
+	_ = d.Set("cooldown_days", vars.CooldownDays)
+	_ = d.Set("included_formats", vars.IncludedFormats)
+	_ = d.Set("included_repositories", vars.IncludedRepositories)
+	_ = d.Set("excluded_repositories", vars.ExcludedRepositories)
+	_ = d.Set("include_cached_packages", vars.IncludeCachedPackages)
+
+	prefixes := []interface{}{}
+	for _, format := range sortedKeys(vars.ExemptPackagePrefixes) {
+		prefixes = append(prefixes, map[string]interface{}{
+			"format": format, "prefixes": vars.ExemptPackagePrefixes[format],
+		})
+	}
+	_ = d.Set("exempt_package_prefixes", prefixes)
+
+	names := []interface{}{}
+	for _, format := range sortedKeys(vars.ExemptPackageNames) {
+		names = append(names, map[string]interface{}{
+			"format": format, "names": vars.ExemptPackageNames[format],
+		})
+	}
+	_ = d.Set("exempt_package_names", names)
+
+	versions := []interface{}{}
+	for _, format := range sortedKeys(vars.ExemptPackageVersions) {
+		packages := vars.ExemptPackageVersions[format]
+		for _, pkg := range sortedKeys(packages) {
+			versions = append(versions, map[string]interface{}{
+				"format": format, "package": pkg, "versions": packages[pkg],
+			})
+		}
+	}
+	_ = d.Set("exempt_package_versions", versions)
+}
+
+// stringSet returns a set's strings sorted, and never nil: a nil slice would
+// encode as null rather than [].
+func stringSet(raw interface{}) []string {
+	out := []string{}
+	if set, ok := raw.(*schema.Set); ok {
+		for _, v := range set.List() {
+			out = append(out, v.(string))
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// rejectDuplicateExemptions stops two blocks from targeting the same format
+// (or format and package). The API holds one list per key, so the blocks
+// would be merged on write and read back as one, leaving a permanent diff.
+func rejectDuplicateExemptions(_ context.Context, diff *schema.ResourceDiff, _ interface{}) error {
+	checks := []struct {
+		attr string
+		key  func(map[string]interface{}) string
+		desc string
+	}{
+		{"exempt_package_prefixes", formatKey, "format"},
+		{"exempt_package_names", formatKey, "format"},
+		{"exempt_package_versions", func(b map[string]interface{}) string {
+			return fmt.Sprintf("%v %q", formatKey(b), b["package"])
+		}, "format and package"},
+	}
+	for _, c := range checks {
+		seen := map[string]bool{}
+		for _, raw := range diff.Get(c.attr).(*schema.Set).List() {
+			block := raw.(map[string]interface{})
+			if block["format"] == "" || (c.attr == "exempt_package_versions" && block["package"] == "") {
+				// Not known until apply (an empty value fails validation).
+				continue
+			}
+			key := c.key(block)
+			if seen[key] {
+				return fmt.Errorf("%s: %s %s appears in more than one block; put all its values in one block", c.attr, c.desc, key)
+			}
+			seen[key] = true
+		}
+	}
+	return nil
+}
+
+// planClearedDescription plans `description = ""` as a change. The SDK reads
+// an empty string the same as an unset Optional+Computed attribute, so
+// without this the description could never be cleared after create.
+func planClearedDescription(_ context.Context, diff *schema.ResourceDiff, _ interface{}) error {
+	if diff.Id() == "" {
+		return nil
+	}
+	v := diff.GetRawConfig().GetAttr("description")
+	if !v.IsKnown() || v.IsNull() || v.AsString() != "" {
+		return nil
+	}
+	if old, _ := diff.GetChange("description"); old.(string) != "" {
+		return diff.SetNew("description", "")
+	}
+	return nil
+}
+
+func formatKey(block map[string]interface{}) string {
+	return fmt.Sprintf("%q", block["format"])
+}
+
+func stringSetSchema(description string, required bool) *schema.Schema {
+	s := &schema.Schema{
+		Type:        schema.TypeSet,
+		Description: description,
+		Elem: &schema.Schema{
+			Type:         schema.TypeString,
+			ValidateFunc: validation.StringIsNotEmpty,
+		},
+	}
+	if required {
+		s.Required = true
+		s.MinItems = 1
+	} else {
+		s.Optional = true
+	}
+	return s
+}
+
+func exemptionSchema(description, listAttr, listDescription string, byPackage bool) *schema.Schema {
+	block := map[string]*schema.Schema{
+		"format": {
+			Type:         schema.TypeString,
+			Description:  "The package format the exemption applies to, such as `npm` or `maven`.",
+			Required:     true,
+			ValidateFunc: validation.StringIsNotEmpty,
+		},
+		listAttr: stringSetSchema(listDescription, true),
+	}
+	if byPackage {
+		block["package"] = &schema.Schema{
+			Type:         schema.TypeString,
+			Description:  "The package name. Maven names are `group:artifact` coordinates.",
+			Required:     true,
+			ValidateFunc: validation.StringIsNotEmpty,
+		}
+	}
+	return &schema.Schema{
+		Type:        schema.TypeSet,
+		Description: description,
+		Optional:    true,
+		Elem:        &schema.Resource{Schema: block},
+	}
+}
+
+//nolint:funlen
+func ResourceCooldownPolicy() *schema.Resource {
+	return &schema.Resource{
+		Description: "Manages a cooldown policy, which hides newly published packages for a set number of days. " +
+			"You set the policy's options here instead of writing Rego, and Cloudsmith adds the action that hides matching packages. " +
+			"A workspace can have one cooldown policy, and index controls must be enabled for it.",
+
+		CreateContext: resourceCooldownPolicyCreate,
+		ReadContext:   resourceCooldownPolicyRead,
+		UpdateContext: resourceCooldownPolicyUpdate,
+		DeleteContext: resourceCooldownPolicyDelete,
+		CustomizeDiff: customdiff.All(rejectDuplicateExemptions, planClearedDescription),
+
+		Importer: &schema.ResourceImporter{
+			StateContext: importCooldownPolicy,
+		},
+
+		Schema: map[string]*schema.Schema{
+			"workspace": {
+				Type:         schema.TypeString,
+				Description:  "Workspace the policy belongs to.",
+				Required:     true,
+				ForceNew:     true,
+				ValidateFunc: validation.StringIsNotEmpty,
+			},
+			"name": {
+				Type:         schema.TypeString,
+				Description:  "The name of the policy. Defaults to the API's standard name.",
+				Optional:     true,
+				Computed:     true,
+				ValidateFunc: validation.StringIsNotEmpty,
+			},
+			"description": {
+				Type:        schema.TypeString,
+				Description: "The description of the policy. Defaults to the API's standard description; set it to `\"\"` for none.",
+				Optional:    true,
+				Computed:    true,
+			},
+			"enabled": {
+				Type:        schema.TypeBool,
+				Description: "If true, the policy is enabled.",
+				Optional:    true,
+				Default:     true,
+			},
+			"cooldown_days": {
+				Type:         schema.TypeInt,
+				Description:  "Packages published within this many days are held in cooldown.",
+				Required:     true,
+				ValidateFunc: validation.IntAtLeast(minCooldownDays),
+			},
+			"included_formats": stringSetSchema(
+				"Package formats the cooldown applies to, such as `npm` or `python`. At least one is required.", true,
+			),
+			"included_repositories": stringSetSchema(
+				"Slugs of repositories the cooldown is limited to. Empty means all repositories.", false,
+			),
+			"excluded_repositories": stringSetSchema(
+				"Slugs of repositories exempt from the cooldown.", false,
+			),
+			"include_cached_packages": {
+				Type: schema.TypeBool,
+				Description: "If true, packages already cached in the workspace, including direct uploads, are also held in cooldown. " +
+					"Packages not yet cached are always held.",
+				Optional: true,
+				Default:  false,
+			},
+			"exempt_package_prefixes": exemptionSchema(
+				"Package name prefixes exempt from the cooldown, one block per format.",
+				"prefixes", "The name prefixes, such as `@acme/`.", false,
+			),
+			"exempt_package_names": exemptionSchema(
+				"Package names exempt from the cooldown in every version, one block per format.",
+				"names", "The package names. Maven names are `group:artifact` coordinates.", false,
+			),
+			"exempt_package_versions": exemptionSchema(
+				"Package versions exempt from the cooldown, one block per format and package.",
+				"versions", "The exempt versions.", true,
+			),
+			"slug_perm": {
+				Type:        schema.TypeString,
+				Description: "The policy's unique permanent slug.",
+				Computed:    true,
+			},
+		},
+	}
+}
