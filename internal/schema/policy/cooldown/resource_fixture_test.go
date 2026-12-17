@@ -47,7 +47,14 @@ type cooldownAPI struct {
 	creates  int
 	deletes  int
 	getError *fixtureError
+	// warnings are settings warnings, which only POST and PUT return.
 	warnings []map[string]string
+	// hideActionRemoved is true once someone deletes the policy's HIDDEN
+	// action. A PUT adds it back.
+	hideActionRemoved bool
+	// actionWarnings flag set-state actions other than HIDDEN. GET and PUT
+	// return them.
+	actionWarnings []map[string]string
 	// postAttempts counts every POST, including ones the server refused.
 	postAttempts int
 	// loseNextPostResponse commits the next POST but answers 502, as a proxy
@@ -126,7 +133,7 @@ func (a *cooldownAPI) serve(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "upstream timed out", http.StatusBadGateway)
 			return
 		}
-		a.writePolicy(w, http.StatusCreated)
+		a.writePolicy(w, http.StatusCreated, a.warnings)
 	case path == base+"/"+fixtureSlug+"/guides/cooldown" && r.Method == http.MethodGet:
 		if a.getError != nil {
 			a.writeError(w, *a.getError)
@@ -136,7 +143,10 @@ func (a *cooldownAPI) serve(w http.ResponseWriter, r *http.Request) {
 			a.writeError(w, fixtureError{http.StatusNotFound, "not_found", "Not found."})
 			return
 		}
-		_ = json.NewEncoder(w).Encode(sortedBody(a.body))
+		body := sortedBody(a.body)
+		body["has_hide_action"] = !a.hideActionRemoved
+		body["warnings"] = append([]map[string]string{}, a.actionWarnings...)
+		_ = json.NewEncoder(w).Encode(body)
 	case path == base+"/"+fixtureSlug+"/guides/cooldown" && r.Method == http.MethodPut:
 		if !a.exists {
 			a.writeError(w, fixtureError{http.StatusNotFound, "not_found", "Not found."})
@@ -158,7 +168,8 @@ func (a *cooldownAPI) serve(w http.ResponseWriter, r *http.Request) {
 				stored[k] = v
 			}
 		}
-		a.writePolicy(w, http.StatusOK)
+		a.hideActionRemoved = false
+		a.writePolicy(w, http.StatusOK, append(append([]map[string]string{}, a.warnings...), a.actionWarnings...))
 	case path == base+"/"+fixtureSlug && r.Method == http.MethodDelete:
 		a.exists = false
 		a.deletes++
@@ -180,8 +191,7 @@ func (a *cooldownAPI) decode(w http.ResponseWriter, r *http.Request, into *map[s
 	return true
 }
 
-func (a *cooldownAPI) writePolicy(w http.ResponseWriter, status int) {
-	warnings := a.warnings
+func (a *cooldownAPI) writePolicy(w http.ResponseWriter, status int, warnings []map[string]string) {
 	if warnings == nil {
 		warnings = []map[string]string{}
 	}
@@ -217,6 +227,26 @@ func (a *cooldownAPI) variable(key string) interface{} {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.body["variables"].(map[string]interface{})[key]
+}
+
+// removeHideAction deletes the HIDDEN action and adds a QUARANTINED one, as
+// someone editing the policy's actions in the UI might.
+func (a *cooldownAPI) removeHideAction() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.hideActionRemoved = true
+	a.actionWarnings = []map[string]string{{
+		"field":   "actions",
+		"value":   "quarantine-action",
+		"code":    "setStateActionNotHidden",
+		"message": "Cached packages can be set to QUARANTINED instead of hidden, and the cooldown won't change them back.",
+	}}
+}
+
+func (a *cooldownAPI) hasHideAction() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return !a.hideActionRemoved
 }
 
 func (a *cooldownAPI) lastPut() map[string]interface{} {
@@ -621,4 +651,161 @@ func assertFullPut(put map[string]interface{}) error {
 		}
 	}
 	return nil
+}
+
+func TestCooldownPolicyFixtureHideActionIsRestored(t *testing.T) {
+	t.Parallel()
+	api, p := newCooldownAPI(t)
+
+	resource.UnitTest(t, resource.TestCase{
+		Providers: map[string]*schema.Provider{"cloudsmith": p},
+		Steps: []resource.TestStep{
+			{
+				Config: minimalConfig(7),
+				Check:  resource.TestCheckResourceAttr(resourceAddr, "has_hide_action", "true"),
+			},
+			{
+				// Someone deletes the HIDDEN action in the UI.
+				PreConfig:          api.removeHideAction,
+				Config:             minimalConfig(7),
+				PlanOnly:           true,
+				ExpectNonEmptyPlan: true,
+			},
+			{
+				// The update puts the action back, and the plan after it is empty.
+				Config: minimalConfig(7),
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceAddr, "has_hide_action", "true"),
+					func(*terraform.State) error {
+						if !api.hasHideAction() {
+							return fmt.Errorf("HIDDEN action not restored on server")
+						}
+						return nil
+					},
+				),
+			},
+		},
+	})
+}
+
+func TestCooldownPolicyFixtureReadReturnsActionWarnings(t *testing.T) {
+	t.Parallel()
+	api, p := newCooldownAPI(t)
+	ctx := context.Background()
+	meta, diags := p.ConfigureContextFunc(ctx, nil)
+	if diags.HasError() {
+		t.Fatalf("configure: %v", diags)
+	}
+
+	api.mu.Lock()
+	api.exists = true
+	api.body = map[string]interface{}{
+		"name": defaultName, "description": defaultDesc, "enabled": true, "variables": defaultVariables(),
+	}
+	api.body["variables"].(map[string]interface{})["cooldown_days"] = 7
+	api.body["variables"].(map[string]interface{})["included_formats"] = []interface{}{"npm"}
+	api.mu.Unlock()
+	api.removeHideAction()
+
+	r := p.ResourcesMap["cloudsmith_cooldown_policy"]
+	d := r.TestResourceData()
+	d.SetId(fixtureSlug)
+	_ = d.Set("workspace", fixtureWorkspace)
+
+	diags = r.ReadContext(ctx, d, meta)
+	if len(diags) != 1 || diags[0].Severity != diag.Warning {
+		t.Fatalf("diags = %#v, want one warning", diags)
+	}
+	if !strings.Contains(diags[0].Summary, "QUARANTINED") {
+		t.Errorf("summary = %q, want the QUARANTINED warning", diags[0].Summary)
+	}
+	if got := d.Get("has_hide_action").(bool); got {
+		t.Errorf("has_hide_action = true, want false")
+	}
+}
+
+// An empty exemption list exempts nothing, the same as no key, and the API
+// accepts one from clients other than Terraform. It must not show as a diff.
+func TestCooldownPolicyFixtureEmptyExemptionListsAreIgnored(t *testing.T) {
+	t.Parallel()
+	api, p := newCooldownAPI(t)
+
+	resource.UnitTest(t, resource.TestCase{
+		Providers: map[string]*schema.Provider{"cloudsmith": p},
+		Steps: []resource.TestStep{
+			{Config: minimalConfig(7)},
+			{
+				// Another API client saves empty lists.
+				PreConfig: func() {
+					api.setVariable("exempt_package_prefixes", map[string]interface{}{"npm": []interface{}{}})
+					api.setVariable("exempt_package_names", map[string]interface{}{"maven": []interface{}{}})
+					api.setVariable("exempt_package_versions", map[string]interface{}{
+						"npm": map[string]interface{}{"lodash": []interface{}{}},
+					})
+				},
+				Config:   minimalConfig(7),
+				PlanOnly: true,
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceAddr, "exempt_package_prefixes.#", "0"),
+					resource.TestCheckResourceAttr(resourceAddr, "exempt_package_names.#", "0"),
+					resource.TestCheckResourceAttr(resourceAddr, "exempt_package_versions.#", "0"),
+				),
+			},
+		},
+	})
+}
+
+// Create and Update show the write response's warnings, plus the read's, with
+// each warning once: the action warning comes back from both.
+func TestCooldownPolicyFixtureUpdateShowsEachWarningOnce(t *testing.T) {
+	t.Parallel()
+	api, p := newCooldownAPI(t)
+	ctx := context.Background()
+	meta, diags := p.ConfigureContextFunc(ctx, nil)
+	if diags.HasError() {
+		t.Fatalf("configure: %v", diags)
+	}
+
+	api.mu.Lock()
+	api.exists = true
+	api.body = map[string]interface{}{
+		"name": defaultName, "description": defaultDesc, "enabled": true, "variables": defaultVariables(),
+	}
+	api.warnings = []map[string]string{{
+		"field": "exempt_package_prefixes", "format": "npm", "value": "@",
+		"code": "shortPrefix", "message": "Prefix is very short.",
+	}}
+	api.mu.Unlock()
+	api.removeHideAction()
+
+	r := p.ResourcesMap["cloudsmith_cooldown_policy"]
+	d := schema.TestResourceDataRaw(t, r.Schema, map[string]interface{}{
+		"workspace":        fixtureWorkspace,
+		"cooldown_days":    7,
+		"included_formats": []interface{}{"npm"},
+		"exempt_package_prefixes": []interface{}{
+			map[string]interface{}{"format": "npm", "prefixes": []interface{}{"@"}},
+		},
+	})
+	d.SetId(fixtureSlug)
+
+	diags = r.UpdateContext(ctx, d, meta)
+	if diags.HasError() {
+		t.Fatalf("update: %v", diags)
+	}
+	var summaries []string
+	for _, w := range diags {
+		if w.Severity != diag.Warning {
+			t.Errorf("diag %q has severity %v, want a warning", w.Summary, w.Severity)
+		}
+		summaries = append(summaries, w.Summary)
+	}
+	sort.Strings(summaries)
+	want := []string{
+		"Cached packages can be set to QUARANTINED instead of hidden, and the cooldown won't change them back.",
+		"Prefix is very short.",
+	}
+	if fmt.Sprint(summaries) != fmt.Sprint(want) {
+		t.Errorf("warnings = %q, want %q", summaries, want)
+	}
 }

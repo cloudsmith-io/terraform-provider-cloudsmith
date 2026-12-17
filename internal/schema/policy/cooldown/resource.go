@@ -44,12 +44,11 @@ func resourceCooldownPolicyCreate(ctx context.Context, d *schema.ResourceData, m
 	body := guideWrite{Enabled: d.Get("enabled").(bool), Variables: expandVariables(d)}
 	// Only send name and description when they are in config, so the server
 	// fills in its defaults otherwise.
-	if v := d.GetRawConfig().GetAttr("name"); v.IsKnown() && !v.IsNull() {
-		name := v.AsString()
+	if name, ok := configString(d, "name"); ok {
 		body.Name = &name
 	}
-	if v := d.GetRawConfig().GetAttr("description"); v.IsKnown() && !v.IsNull() {
-		setDescription(&body, v.AsString())
+	if description, ok := configString(d, "description"); ok {
+		setDescription(&body, description)
 	}
 
 	saved, err := createGuide(ctx, pc, workspace, body)
@@ -71,7 +70,7 @@ func resourceCooldownPolicyCreate(ctx context.Context, d *schema.ResourceData, m
 		return diag.Errorf("creating cooldown policy in workspace %q: the response had no slug_perm", workspace)
 	}
 	d.SetId(saved.SlugPerm)
-	return append(warningDiags(saved.Warnings), resourceCooldownPolicyRead(ctx, d, m)...)
+	return mergeDiags(warningDiags(saved.Warnings), resourceCooldownPolicyRead(ctx, d, m))
 }
 
 func resourceCooldownPolicyRead(ctx context.Context, d *schema.ResourceData, m interface{}) diag.Diagnostics {
@@ -97,8 +96,11 @@ func resourceCooldownPolicyRead(ctx context.Context, d *schema.ResourceData, m i
 	}
 	_ = d.Set("description", description)
 	_ = d.Set("enabled", guide.Enabled)
+	_ = d.Set("has_hide_action", guide.HasHideAction)
 	flattenVariables(d, guide.Variables)
-	return nil
+	// Shown on every plan and refresh, for example when someone adds a
+	// QUARANTINED action to the policy outside Terraform.
+	return warningDiags(guide.Warnings)
 }
 
 func resourceCooldownPolicyUpdate(ctx context.Context, d *schema.ResourceData, m interface{}) diag.Diagnostics {
@@ -115,8 +117,8 @@ func resourceCooldownPolicyUpdate(ctx context.Context, d *schema.ResourceData, m
 	// Prefer the config value: d.Get falls back to state for "", which is how
 	// a user clears the description.
 	description := d.Get("description").(string)
-	if v := d.GetRawConfig().GetAttr("description"); v.IsKnown() && !v.IsNull() {
-		description = v.AsString()
+	if v, ok := configString(d, "description"); ok {
+		description = v
 	}
 	setDescription(&body, description)
 
@@ -124,7 +126,7 @@ func resourceCooldownPolicyUpdate(ctx context.Context, d *schema.ResourceData, m
 	if err != nil {
 		return diag.Errorf("updating cooldown policy %q in workspace %q: %s", d.Id(), workspace, formatError(err))
 	}
-	return append(warningDiags(saved.Warnings), resourceCooldownPolicyRead(ctx, d, m)...)
+	return mergeDiags(warningDiags(saved.Warnings), resourceCooldownPolicyRead(ctx, d, m))
 }
 
 func resourceCooldownPolicyDelete(ctx context.Context, d *schema.ResourceData, m interface{}) diag.Diagnostics {
@@ -136,6 +138,21 @@ func resourceCooldownPolicyDelete(ctx context.Context, d *schema.ResourceData, m
 		return diag.Errorf("deleting cooldown policy %q in workspace %q: %s", d.Id(), workspace, util.FormatV2APIError(err))
 	}
 	return nil
+}
+
+// configString returns a string attribute as written in config, and false if
+// it isn't set there or isn't known yet. Unlike d.Get, it tells "" apart from
+// unset.
+func configString(d *schema.ResourceData, attr string) (string, bool) {
+	raw := d.GetRawConfig()
+	if raw.IsNull() || !raw.IsKnown() {
+		return "", false
+	}
+	v := raw.GetAttr(attr)
+	if !v.IsKnown() || v.IsNull() {
+		return "", false
+	}
+	return v.AsString(), true
 }
 
 // setDescription maps an empty description to null, which is how the API
@@ -182,6 +199,26 @@ func warningDiags(warnings []guideWarning) diag.Diagnostics {
 	return diags
 }
 
+// mergeDiags appends b to a, skipping diagnostics already in a. A create or
+// update returns the action warnings in its response, and the read after it
+// returns them again.
+func mergeDiags(a, b diag.Diagnostics) diag.Diagnostics {
+	type key struct {
+		severity        diag.Severity
+		summary, detail string
+	}
+	seen := map[key]bool{}
+	for _, d := range a {
+		seen[key{d.Severity, d.Summary, d.Detail}] = true
+	}
+	for _, d := range b {
+		if !seen[key{d.Severity, d.Summary, d.Detail}] {
+			a = append(a, d)
+		}
+	}
+	return a
+}
+
 func expandVariables(d *schema.ResourceData) guideVariables {
 	vars := guideVariables{
 		CooldownDays:          d.Get("cooldown_days").(int),
@@ -212,6 +249,10 @@ func expandVariables(d *schema.ResourceData) guideVariables {
 	return vars
 }
 
+// flattenVariables skips exemption lists that are empty. The API accepts
+// {"npm": []}, which exempts nothing, the same as leaving npm out, but a block
+// with an empty list can't be written in config, so keeping it would leave a
+// diff that apply can't clear.
 func flattenVariables(d *schema.ResourceData, vars guideVariables) {
 	_ = d.Set("cooldown_days", vars.CooldownDays)
 	_ = d.Set("included_formats", vars.IncludedFormats)
@@ -221,6 +262,9 @@ func flattenVariables(d *schema.ResourceData, vars guideVariables) {
 
 	prefixes := []interface{}{}
 	for _, format := range sortedKeys(vars.ExemptPackagePrefixes) {
+		if len(vars.ExemptPackagePrefixes[format]) == 0 {
+			continue
+		}
 		prefixes = append(prefixes, map[string]interface{}{
 			"format": format, "prefixes": vars.ExemptPackagePrefixes[format],
 		})
@@ -229,6 +273,9 @@ func flattenVariables(d *schema.ResourceData, vars guideVariables) {
 
 	names := []interface{}{}
 	for _, format := range sortedKeys(vars.ExemptPackageNames) {
+		if len(vars.ExemptPackageNames[format]) == 0 {
+			continue
+		}
 		names = append(names, map[string]interface{}{
 			"format": format, "names": vars.ExemptPackageNames[format],
 		})
@@ -239,6 +286,9 @@ func flattenVariables(d *schema.ResourceData, vars guideVariables) {
 	for _, format := range sortedKeys(vars.ExemptPackageVersions) {
 		packages := vars.ExemptPackageVersions[format]
 		for _, pkg := range sortedKeys(packages) {
+			if len(packages[pkg]) == 0 {
+				continue
+			}
 			versions = append(versions, map[string]interface{}{
 				"format": format, "package": pkg, "versions": packages[pkg],
 			})
@@ -319,6 +369,19 @@ func planClearedDescription(_ context.Context, diff *schema.ResourceDiff, _ inte
 	return nil
 }
 
+// restoreHideAction plans an update when the policy's HIDDEN action was
+// removed outside Terraform, since an update adds it back. Without the
+// action the policy matches packages but hides none of them.
+func restoreHideAction(_ context.Context, diff *schema.ResourceDiff, _ interface{}) error {
+	if diff.Id() == "" {
+		return nil
+	}
+	if old, _ := diff.GetChange("has_hide_action"); !old.(bool) {
+		return diff.SetNew("has_hide_action", true)
+	}
+	return nil
+}
+
 func formatKey(block map[string]interface{}) string {
 	return fmt.Sprintf("%q", block["format"])
 }
@@ -378,7 +441,7 @@ func ResourceCooldownPolicy() *schema.Resource {
 		ReadContext:   resourceCooldownPolicyRead,
 		UpdateContext: resourceCooldownPolicyUpdate,
 		DeleteContext: resourceCooldownPolicyDelete,
-		CustomizeDiff: customdiff.All(rejectDuplicateExemptions, planClearedDescription),
+		CustomizeDiff: customdiff.All(rejectDuplicateExemptions, planClearedDescription, restoreHideAction),
 
 		Importer: &schema.ResourceImporter{
 			StateContext: importCooldownPolicy,
@@ -449,6 +512,14 @@ func ResourceCooldownPolicy() *schema.Resource {
 				Type:        schema.TypeString,
 				Description: "The policy's unique permanent slug.",
 				Computed:    true,
+			},
+			"has_hide_action": {
+				Type: schema.TypeBool,
+				Description: "Whether the policy has the action that hides matching packages. " +
+					"If the action is removed outside Terraform, the next plan shows an update that adds it back. " +
+					"The resource always keeps this action. To use a different action, manage the policy with " +
+					"`cloudsmith_policy` and `cloudsmith_policy_action` instead.",
+				Computed: true,
 			},
 		},
 	}

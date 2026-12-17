@@ -17,16 +17,32 @@ import (
 	"github.com/cloudsmith-io/terraform-provider-cloudsmith/internal/schema/policy/cooldown"
 )
 
+// testAccCooldownPolicyPreCheck skips the test when the workspace already has
+// a cooldown policy, for example one left by an interrupted run or made by a
+// concurrent CI job: creating a second would fail with a 409.
+func testAccCooldownPolicyPreCheck(t *testing.T, workspace string) {
+	t.Helper()
+	acctest.TestAccPreCheck(t)
+	slugPerm, err := cooldown.FindCooldownPolicy(context.Background(), acctest.TestAccAPIClient(t), workspace)
+	if err != nil {
+		t.Fatalf("checking workspace %q for a cooldown policy: %v", workspace, err)
+	}
+	if slugPerm != "" {
+		t.Skipf("workspace %q already has cooldown policy %q; delete it to run this test", workspace, slugPerm)
+	}
+}
+
 // TestAccCooldownPolicy_lifecycle runs against a real API. It is not parallel:
 // a workspace can hold only one index-applicable policy, so two cooldown tests
 // in the same workspace would conflict. The workspace in CLOUDSMITH_NAMESPACE
-// needs index controls enabled and no existing cooldown policy.
+// needs index controls enabled; the test skips if it already has a cooldown
+// policy.
 func TestAccCooldownPolicy_lifecycle(t *testing.T) {
 	workspace := os.Getenv("CLOUDSMITH_NAMESPACE")
 	var slugPerm string
 
 	resource.Test(t, resource.TestCase{
-		PreCheck:     func() { acctest.TestAccPreCheck(t) },
+		PreCheck:     func() { testAccCooldownPolicyPreCheck(t, workspace) },
 		Providers:    acctest.TestAccProviders,
 		CheckDestroy: acctest.TestAccPolicyCheckDestroy(resourceAddr),
 		Steps: []resource.TestStep{
@@ -34,6 +50,8 @@ func TestAccCooldownPolicy_lifecycle(t *testing.T) {
 				Config: testAccCooldownPolicyConfigFull(workspace),
 				Check: resource.ComposeTestCheckFunc(
 					resource.TestCheckResourceAttrSet(resourceAddr, "slug_perm"),
+					// Guards against a permanent has_hide_action diff on real policies.
+					resource.TestCheckResourceAttr(resourceAddr, "has_hide_action", "true"),
 					resource.TestCheckResourceAttr(resourceAddr, "name", "TF Acc cooldown"),
 					resource.TestCheckResourceAttr(resourceAddr, "cooldown_days", "14"),
 					resource.TestCheckResourceAttr(resourceAddr, "included_formats.#", "2"),

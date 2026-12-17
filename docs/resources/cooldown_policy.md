@@ -64,6 +64,7 @@ resource "cloudsmith_cooldown_policy" "cooldown" {
 
 ### Read-Only
 
+- `has_hide_action` (Boolean) Whether the policy has the action that hides matching packages. If the action is removed outside Terraform, the next plan shows an update that adds it back. The resource always keeps this action. To use a different action, manage the policy with `cloudsmith_policy` and `cloudsmith_policy_action` instead.
 - `id` (String) The ID of this resource.
 - `slug_perm` (String) The policy's unique permanent slug.
 

@@ -33,12 +33,18 @@ type guideVariables struct {
 	ExemptPackageVersions map[string]map[string][]string
 }
 
-// guideRead is the GET body, which is also what a PUT accepts.
+// guideRead is the GET body. A PUT accepts the same body without
+// HasHideAction and Warnings.
 type guideRead struct {
 	Name        string
 	Description *string
 	Enabled     bool
 	Variables   guideVariables
+	// HasHideAction is false when the policy's HIDDEN action was removed. An
+	// update adds it back.
+	HasHideAction bool
+	// Warnings flags each set-state action other than HIDDEN.
+	Warnings []guideWarning
 }
 
 // guideWrite is a POST or PUT body. Name and description are pointers so a
@@ -86,7 +92,7 @@ func createGuide(ctx context.Context, pc *util.ProviderConfig, workspace string,
 	// No retries: if a create commits but its response is lost (say, a proxy
 	// returns 502), a retry would hit the policy it just made and fail with
 	// index_policy_exists, leaving that policy outside Terraform's state.
-	resp, err := pc.V2ApiClient.Workspaces.WorkspacesPoliciesGuidesCooldown(
+	resp, err := pc.V2ApiClient.Workspaces.WorkspacesPoliciesGuidesCooldownCreate(
 		ctx, workspace, req, operations.WithRetries(retry.Config{Strategy: "none"}),
 	)
 	if err != nil {
@@ -109,9 +115,11 @@ func readGuide(ctx context.Context, pc *util.ProviderConfig, workspace, slugPerm
 	g := resp.CooldownGuideRead
 	v := g.Variables
 	return &guideRead{
-		Name:        g.Name,
-		Description: g.Description,
-		Enabled:     g.Enabled,
+		Name:          g.Name,
+		Description:   g.Description,
+		Enabled:       g.Enabled,
+		HasHideAction: g.HasHideAction,
+		Warnings:      toWarnings(g.Warnings),
 		Variables: guideVariables{
 			CooldownDays:          int(v.CooldownDays),
 			IncludedFormats:       fromFormats(v.IncludedFormats),
@@ -168,17 +176,21 @@ func (w guideWrite) description() optionalnullable.OptionalNullable[string] {
 }
 
 func toSaved(p *components.PolicyGuideResponse) *guideSaved {
-	saved := &guideSaved{SlugPerm: p.SlugPerm}
-	for _, w := range p.Warnings {
+	return &guideSaved{SlugPerm: p.SlugPerm, Warnings: toWarnings(p.Warnings)}
+}
+
+func toWarnings(in []components.GuideWarning) []guideWarning {
+	var out []guideWarning
+	for _, w := range in {
 		format := ""
 		if w.Format != nil {
 			format = *w.Format
 		}
-		saved.Warnings = append(saved.Warnings, guideWarning{
+		out = append(out, guideWarning{
 			Field: w.Field, Format: format, Value: w.Value, Code: w.Code, Message: w.Message,
 		})
 	}
-	return saved
+	return out
 }
 
 // statusCode returns the HTTP status of an SDK error. The SDK's own
