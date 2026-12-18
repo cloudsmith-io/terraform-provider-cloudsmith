@@ -399,19 +399,16 @@ func formatKey(block map[string]interface{}) string {
 	return fmt.Sprintf("%q", block["format"])
 }
 
-// stringSetSchema builds a set-of-strings attribute. Elements are validated
-// with validation.StringIsNotEmpty unless an elemValidate is given.
-func stringSetSchema(description string, required bool, elemValidate ...schema.SchemaValidateFunc) *schema.Schema {
-	var validate schema.SchemaValidateFunc = validation.StringIsNotEmpty
-	if len(elemValidate) > 0 {
-		validate = elemValidate[0]
-	}
+// stringSetSchema builds a set-of-strings attribute whose elements must be
+// non-empty. included_formats, whose elements are a fixed enum, builds its own
+// schema instead.
+func stringSetSchema(description string, required bool) *schema.Schema {
 	s := &schema.Schema{
 		Type:        schema.TypeSet,
 		Description: description,
 		Elem: &schema.Schema{
 			Type:         schema.TypeString,
-			ValidateFunc: validate,
+			ValidateFunc: validation.StringIsNotEmpty,
 		},
 	}
 	if required {
@@ -499,10 +496,16 @@ func ResourceCooldownPolicy() *schema.Resource {
 				Required:     true,
 				ValidateFunc: validation.IntAtLeast(minCooldownDays),
 			},
-			"included_formats": stringSetSchema(
-				"Package formats the cooldown applies to: one or more of "+cooldownFormatList+". At least one is required.",
-				true, validation.StringInSlice(cooldownFormats, false),
-			),
+			"included_formats": {
+				Type:        schema.TypeSet,
+				Description: "Package formats the cooldown applies to: one or more of " + cooldownFormatList + ". At least one is required.",
+				Required:    true,
+				MinItems:    1,
+				Elem: &schema.Schema{
+					Type:         schema.TypeString,
+					ValidateFunc: validation.StringInSlice(cooldownFormats, false),
+				},
+			},
 			"included_repositories": stringSetSchema(
 				"Slugs of repositories the cooldown is limited to. Empty means all repositories.", false,
 			),
