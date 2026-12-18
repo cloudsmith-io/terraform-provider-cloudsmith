@@ -131,6 +131,9 @@ func resourceCooldownPolicyUpdate(ctx context.Context, d *schema.ResourceData, m
 	// description to "" needs the raw config. Consult it only for that clear
 	// case: a non-empty config value must not override the plan, or a change to
 	// another attribute would overwrite a description kept by ignore_changes.
+	// (A literal `description = ""` with ignore_changes on it still clears,
+	// since the raw config bypasses ignore_changes; that combination is
+	// contradictory and not worth special-casing.)
 	description := d.Get("description").(string)
 	if v, ok := configString(d, "description"); ok && v == "" {
 		description = ""
