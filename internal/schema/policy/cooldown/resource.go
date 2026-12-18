@@ -489,7 +489,7 @@ func ResourceCooldownPolicy() *schema.Resource {
 	return &schema.Resource{
 		Description: "Manages a cooldown policy, which hides newly published packages for a set number of days. " +
 			"You set the policy's options here instead of writing Rego, and Cloudsmith adds the action that hides matching packages. " +
-			"A workspace can have one cooldown policy, and index controls must be enabled for it.",
+			"A workspace can have one cooldown policy. To create and manage a cooldown policy, you must have access to policy as code in your workspace.",
 
 		CreateContext: resourceCooldownPolicyCreate,
 		ReadContext:   resourceCooldownPolicyRead,
