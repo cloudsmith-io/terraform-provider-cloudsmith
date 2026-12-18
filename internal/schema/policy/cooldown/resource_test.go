@@ -102,13 +102,9 @@ func TestAccCooldownPolicy_lifecycle(t *testing.T) {
 				Check: func(*terraform.State) error {
 					ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 					defer cancel()
-					days, err := cooldown.ReadCooldownDays(ctx, acctest.TestAccAPIClient(t), workspace, slugPerm)
-					if err != nil {
-						return err
-					}
-					if days != 7 {
-						return fmt.Errorf("cooldown_days on the server = %d, want 7", days)
-					}
+					// The GET hits the read replica, which can lag the reverting
+					// PUT, so poll until it catches up rather than reading once.
+					waitForCooldownDays(ctx, t, acctest.TestAccAPIClient(t), workspace, slugPerm, 7)
 					return nil
 				},
 			},

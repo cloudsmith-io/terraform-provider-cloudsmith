@@ -126,11 +126,14 @@ func resourceCooldownPolicyUpdate(ctx context.Context, d *schema.ResourceData, m
 		Enabled:   d.Get("enabled").(bool),
 		Variables: expandVariables(d),
 	}
-	// Prefer the config value: d.Get falls back to state for "", which is how
-	// a user clears the description.
+	// d.Get gives the planned value, which honors ignore_changes. But an
+	// Optional+Computed "" reads back as the prior value, so clearing the
+	// description to "" needs the raw config. Consult it only for that clear
+	// case: a non-empty config value must not override the plan, or a change to
+	// another attribute would overwrite a description kept by ignore_changes.
 	description := d.Get("description").(string)
-	if v, ok := configString(d, "description"); ok {
-		description = v
+	if v, ok := configString(d, "description"); ok && v == "" {
+		description = ""
 	}
 	setDescription(&body, description)
 
@@ -197,6 +200,15 @@ func readErrorDiags(workspace, slugPerm string, err error) diag.Diagnostics {
 func warningDiags(warnings []guideWarning) diag.Diagnostics {
 	var diags diag.Diagnostics
 	for _, w := range warnings {
+		// Fall back to the code, then a generic headline, so a warning whose
+		// message is empty never renders a blank summary.
+		summary := w.Message
+		if summary == "" {
+			summary = w.Code
+		}
+		if summary == "" {
+			summary = "cooldown policy warning"
+		}
 		detail := fmt.Sprintf("field: %s", w.Field)
 		if w.Format != "" {
 			detail += fmt.Sprintf(", format: %s", w.Format)
@@ -207,7 +219,7 @@ func warningDiags(warnings []guideWarning) diag.Diagnostics {
 		if w.Code != "" {
 			detail += fmt.Sprintf(" (%s)", w.Code)
 		}
-		diags = append(diags, diag.Diagnostic{Severity: diag.Warning, Summary: w.Message, Detail: detail})
+		diags = append(diags, diag.Diagnostic{Severity: diag.Warning, Summary: summary, Detail: detail})
 	}
 	return diags
 }
@@ -245,11 +257,13 @@ func expandVariables(d *schema.ResourceData) guideVariables {
 	}
 	for _, raw := range d.Get("exempt_package_prefixes").(*schema.Set).List() {
 		block := raw.(map[string]interface{})
-		vars.ExemptPackagePrefixes[block["format"].(string)] = stringSet(block["prefixes"])
+		format := block["format"].(string)
+		vars.ExemptPackagePrefixes[format] = mergeStrings(vars.ExemptPackagePrefixes[format], stringSet(block["prefixes"]))
 	}
 	for _, raw := range d.Get("exempt_package_names").(*schema.Set).List() {
 		block := raw.(map[string]interface{})
-		vars.ExemptPackageNames[block["format"].(string)] = stringSet(block["names"])
+		format := block["format"].(string)
+		vars.ExemptPackageNames[format] = mergeStrings(vars.ExemptPackageNames[format], stringSet(block["names"]))
 	}
 	for _, raw := range d.Get("exempt_package_versions").(*schema.Set).List() {
 		block := raw.(map[string]interface{})
@@ -257,7 +271,8 @@ func expandVariables(d *schema.ResourceData) guideVariables {
 		if vars.ExemptPackageVersions[format] == nil {
 			vars.ExemptPackageVersions[format] = map[string][]string{}
 		}
-		vars.ExemptPackageVersions[format][block["package"].(string)] = stringSet(block["versions"])
+		pkg := block["package"].(string)
+		vars.ExemptPackageVersions[format][pkg] = mergeStrings(vars.ExemptPackageVersions[format][pkg], stringSet(block["versions"]))
 	}
 	return vars
 }
@@ -330,6 +345,26 @@ func sortedKeys[V any](m map[string]V) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+// mergeStrings returns the sorted, de-duplicated union of a and b. Two
+// exemption blocks that resolve to the same key combine their values instead
+// of one silently overwriting the other, which can happen when the format (or
+// package) is only known at apply time and so escapes the plan-time duplicate
+// check.
+func mergeStrings(a, b []string) []string {
+	seen := map[string]bool{}
+	out := []string{}
+	for _, list := range [][]string{a, b} {
+		for _, s := range list {
+			if !seen[s] {
+				seen[s] = true
+				out = append(out, s)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // rejectDuplicateExemptions stops two blocks from targeting the same format
