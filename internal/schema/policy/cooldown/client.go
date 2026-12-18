@@ -104,7 +104,7 @@ func createGuide(ctx context.Context, pc *util.ProviderConfig, workspace string,
 		return nil, err
 	}
 	if resp == nil || resp.PolicyGuideResponse == nil {
-		return nil, errors.New("the response had no body")
+		return nil, errors.New("the server returned an empty response")
 	}
 	return toSaved(resp.PolicyGuideResponse), nil
 }
@@ -115,7 +115,7 @@ func readGuide(ctx context.Context, pc *util.ProviderConfig, workspace, slugPerm
 		return nil, err
 	}
 	if resp == nil || resp.CooldownGuideRead == nil {
-		return nil, errors.New("the response had no body")
+		return nil, errors.New("the server returned an empty response")
 	}
 	g := resp.CooldownGuideRead
 	v := g.Variables
@@ -164,7 +164,7 @@ func updateGuide(ctx context.Context, pc *util.ProviderConfig, workspace, slugPe
 		return nil, err
 	}
 	if resp == nil || resp.PolicyGuideResponse == nil {
-		return nil, errors.New("the response had no body")
+		return nil, errors.New("the server returned an empty response")
 	}
 	return toSaved(resp.PolicyGuideResponse), nil
 }

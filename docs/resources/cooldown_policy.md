@@ -46,8 +46,8 @@ resource "cloudsmith_cooldown_policy" "cooldown" {
 
 ### Required
 
-- `cooldown_days` (Number) Packages published within this many days are held in cooldown.
-- `included_formats` (Set of String) Package formats the cooldown applies to, such as `npm` or `python`. At least one is required.
+- `cooldown_days` (Number) Packages published within this many days are held in cooldown. Minimum 1.
+- `included_formats` (Set of String) Package formats the cooldown applies to: one or more of `cargo`, `conda`, `docker`, `go`, `maven`, `npm`, `nuget`, `python`, `ruby`. At least one is required.
 - `workspace` (String) Workspace the policy belongs to.
 
 ### Optional
@@ -55,12 +55,12 @@ resource "cloudsmith_cooldown_policy" "cooldown" {
 - `description` (String) The description of the policy. Defaults to the API's standard description; set it to `""` for none.
 - `enabled` (Boolean) If true, the policy is enabled.
 - `excluded_repositories` (Set of String) Slugs of repositories exempt from the cooldown.
-- `exempt_package_names` (Block Set) Package names exempt from the cooldown in every version, one block per format. (see [below for nested schema](#nestedblock--exempt_package_names))
+- `exempt_package_names` (Block Set) Exact package names exempt from the cooldown in every version, one block per format. (see [below for nested schema](#nestedblock--exempt_package_names))
 - `exempt_package_prefixes` (Block Set) Package name prefixes exempt from the cooldown, one block per format. (see [below for nested schema](#nestedblock--exempt_package_prefixes))
-- `exempt_package_versions` (Block Set) Package versions exempt from the cooldown, one block per format and package. (see [below for nested schema](#nestedblock--exempt_package_versions))
+- `exempt_package_versions` (Block Set) Exact package versions exempt from the cooldown, one block per format and package. (see [below for nested schema](#nestedblock--exempt_package_versions))
 - `include_cached_packages` (Boolean) If true, packages already cached in the workspace, including direct uploads, are also held in cooldown. Packages not yet cached are always held.
 - `included_repositories` (Set of String) Slugs of repositories the cooldown is limited to. Empty means all repositories.
-- `name` (String) The name of the policy. Defaults to the API's standard name.
+- `name` (String) The name of the policy. Defaults to `Cooldown period` when omitted.
 
 ### Read-Only
 
@@ -73,8 +73,8 @@ resource "cloudsmith_cooldown_policy" "cooldown" {
 
 Required:
 
-- `format` (String) The package format the exemption applies to, such as `npm` or `maven`.
-- `names` (Set of String) The package names. Maven names are `group:artifact` coordinates.
+- `format` (String) The package format the exemption applies to. One of `cargo`, `conda`, `docker`, `go`, `maven`, `npm`, `nuget`, `python`, `ruby`.
+- `names` (Set of String) The exact package names. Maven names are `group:artifact` coordinates.
 
 
 <a id="nestedblock--exempt_package_prefixes"></a>
@@ -82,7 +82,7 @@ Required:
 
 Required:
 
-- `format` (String) The package format the exemption applies to, such as `npm` or `maven`.
+- `format` (String) The package format the exemption applies to. One of `cargo`, `conda`, `docker`, `go`, `maven`, `npm`, `nuget`, `python`, `ruby`.
 - `prefixes` (Set of String) The name prefixes, such as `@acme/`.
 
 
@@ -91,7 +91,7 @@ Required:
 
 Required:
 
-- `format` (String) The package format the exemption applies to, such as `npm` or `maven`.
+- `format` (String) The package format the exemption applies to. One of `cargo`, `conda`, `docker`, `go`, `maven`, `npm`, `nuget`, `python`, `ruby`.
 - `package` (String) The package name. Maven names are `group:artifact` coordinates.
 - `versions` (Set of String) The exempt versions.
 

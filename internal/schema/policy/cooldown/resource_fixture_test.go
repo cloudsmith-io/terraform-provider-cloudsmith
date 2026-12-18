@@ -675,6 +675,49 @@ resource "cloudsmith_cooldown_policy" "test" {
 	})
 }
 
+// TestCooldownPolicyFixtureRejectsUnknownFormat checks that an unsupported
+// package format is rejected at plan time, before any request reaches the
+// server, for both included_formats and an exemption's format. The values used
+// (pypi, golang) are aliases the API also rejects, so the provider stays in
+// step with the server's CooldownFormatField choices.
+func TestCooldownPolicyFixtureRejectsUnknownFormat(t *testing.T) {
+	t.Parallel()
+	_, p := newCooldownAPI(t)
+
+	resource.UnitTest(t, resource.TestCase{
+		Providers: map[string]*schema.Provider{"cloudsmith": p},
+		Steps: []resource.TestStep{
+			{
+				Config: fmt.Sprintf(`
+resource "cloudsmith_cooldown_policy" "test" {
+  workspace        = %q
+  cooldown_days    = 7
+  included_formats = ["pypi"]
+}
+`, fixtureWorkspace),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`to be one of`),
+			},
+			{
+				Config: fmt.Sprintf(`
+resource "cloudsmith_cooldown_policy" "test" {
+  workspace        = %q
+  cooldown_days    = 7
+  included_formats = ["npm"]
+
+  exempt_package_prefixes {
+    format   = "golang"
+    prefixes = ["example.com/"]
+  }
+}
+`, fixtureWorkspace),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`to be one of`),
+			},
+		},
+	})
+}
+
 // assertFullPut checks that a PUT sent every variable, including the empty
 // ones, since the server keeps whatever a PUT leaves out.
 func assertFullPut(put map[string]interface{}) error {

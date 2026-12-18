@@ -25,6 +25,17 @@ import (
 // Server-side minimum for cooldown_days (MIN_COOLDOWN_DAYS in the API).
 const minCooldownDays = 1
 
+// cooldownFormats are the package formats the cooldown guide accepts. They
+// match the API's CooldownFormatEnum; the server rejects any other value. Keep
+// sorted.
+var cooldownFormats = []string{
+	"cargo", "conda", "docker", "go", "maven", "npm", "nuget", "python", "ruby",
+}
+
+// cooldownFormatList renders cooldownFormats for descriptions, e.g.
+// "`cargo`, `conda`, ...".
+var cooldownFormatList = "`" + strings.Join(cooldownFormats, "`, `") + "`"
+
 func importCooldownPolicy(_ context.Context, d *schema.ResourceData, _ interface{}) ([]*schema.ResourceData, error) {
 	parts := strings.SplitN(d.Id(), ".", 2)
 	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
@@ -67,7 +78,7 @@ func resourceCooldownPolicyCreate(ctx context.Context, d *schema.ResourceData, m
 		return diag.Diagnostics{{Severity: diag.Error, Summary: summary}}
 	}
 	if saved.SlugPerm == "" {
-		return diag.Errorf("creating cooldown policy in workspace %q: the response had no slug_perm", workspace)
+		return diag.Errorf("creating cooldown policy in workspace %q: the server returned no slug_perm for the policy", workspace)
 	}
 	d.SetId(saved.SlugPerm)
 	setSavedState(d, saved, body.Enabled)
@@ -388,13 +399,13 @@ func formatKey(block map[string]interface{}) string {
 	return fmt.Sprintf("%q", block["format"])
 }
 
-func stringSetSchema(description string, required bool) *schema.Schema {
+func stringSetSchema(description string, required bool, elemValidate schema.SchemaValidateFunc) *schema.Schema {
 	s := &schema.Schema{
 		Type:        schema.TypeSet,
 		Description: description,
 		Elem: &schema.Schema{
 			Type:         schema.TypeString,
-			ValidateFunc: validation.StringIsNotEmpty,
+			ValidateFunc: elemValidate,
 		},
 	}
 	if required {
@@ -410,11 +421,11 @@ func exemptionSchema(description, listAttr, listDescription string, byPackage bo
 	block := map[string]*schema.Schema{
 		"format": {
 			Type:         schema.TypeString,
-			Description:  "The package format the exemption applies to, such as `npm` or `maven`.",
+			Description:  "The package format the exemption applies to. One of " + cooldownFormatList + ".",
 			Required:     true,
-			ValidateFunc: validation.StringIsNotEmpty,
+			ValidateFunc: validation.StringInSlice(cooldownFormats, false),
 		},
-		listAttr: stringSetSchema(listDescription, true),
+		listAttr: stringSetSchema(listDescription, true, validation.StringIsNotEmpty),
 	}
 	if byPackage {
 		block["package"] = &schema.Schema{
@@ -459,7 +470,7 @@ func ResourceCooldownPolicy() *schema.Resource {
 			},
 			"name": {
 				Type:         schema.TypeString,
-				Description:  "The name of the policy. Defaults to the API's standard name.",
+				Description:  "The name of the policy. Defaults to `Cooldown period` when omitted.",
 				Optional:     true,
 				Computed:     true,
 				ValidateFunc: validation.StringIsNotEmpty,
@@ -478,18 +489,21 @@ func ResourceCooldownPolicy() *schema.Resource {
 			},
 			"cooldown_days": {
 				Type:         schema.TypeInt,
-				Description:  "Packages published within this many days are held in cooldown.",
+				Description:  "Packages published within this many days are held in cooldown. Minimum 1.",
 				Required:     true,
 				ValidateFunc: validation.IntAtLeast(minCooldownDays),
 			},
 			"included_formats": stringSetSchema(
-				"Package formats the cooldown applies to, such as `npm` or `python`. At least one is required.", true,
+				"Package formats the cooldown applies to: one or more of "+cooldownFormatList+". At least one is required.",
+				true, validation.StringInSlice(cooldownFormats, false),
 			),
 			"included_repositories": stringSetSchema(
-				"Slugs of repositories the cooldown is limited to. Empty means all repositories.", false,
+				"Slugs of repositories the cooldown is limited to. Empty means all repositories.",
+				false, validation.StringIsNotEmpty,
 			),
 			"excluded_repositories": stringSetSchema(
-				"Slugs of repositories exempt from the cooldown.", false,
+				"Slugs of repositories exempt from the cooldown.",
+				false, validation.StringIsNotEmpty,
 			),
 			"include_cached_packages": {
 				Type: schema.TypeBool,
@@ -503,11 +517,11 @@ func ResourceCooldownPolicy() *schema.Resource {
 				"prefixes", "The name prefixes, such as `@acme/`.", false,
 			),
 			"exempt_package_names": exemptionSchema(
-				"Package names exempt from the cooldown in every version, one block per format.",
-				"names", "The package names. Maven names are `group:artifact` coordinates.", false,
+				"Exact package names exempt from the cooldown in every version, one block per format.",
+				"names", "The exact package names. Maven names are `group:artifact` coordinates.", false,
 			),
 			"exempt_package_versions": exemptionSchema(
-				"Package versions exempt from the cooldown, one block per format and package.",
+				"Exact package versions exempt from the cooldown, one block per format and package.",
 				"versions", "The exempt versions.", true,
 			),
 			"slug_perm": {
