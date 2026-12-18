@@ -21,6 +21,9 @@ import (
 	"github.com/cloudsmith-io/terraform-provider-cloudsmith/internal/util"
 )
 
+// errEmptyResponse is returned when a guide call succeeds but carries no body.
+var errEmptyResponse = errors.New("the server returned an empty response")
+
 // guideVariables is the variables object of the guide body.
 type guideVariables struct {
 	CooldownDays          int
@@ -104,7 +107,7 @@ func createGuide(ctx context.Context, pc *util.ProviderConfig, workspace string,
 		return nil, err
 	}
 	if resp == nil || resp.PolicyGuideResponse == nil {
-		return nil, errors.New("the server returned an empty response")
+		return nil, errEmptyResponse
 	}
 	return toSaved(resp.PolicyGuideResponse), nil
 }
@@ -115,7 +118,7 @@ func readGuide(ctx context.Context, pc *util.ProviderConfig, workspace, slugPerm
 		return nil, err
 	}
 	if resp == nil || resp.CooldownGuideRead == nil {
-		return nil, errors.New("the server returned an empty response")
+		return nil, errEmptyResponse
 	}
 	g := resp.CooldownGuideRead
 	v := g.Variables
@@ -164,7 +167,7 @@ func updateGuide(ctx context.Context, pc *util.ProviderConfig, workspace, slugPe
 		return nil, err
 	}
 	if resp == nil || resp.PolicyGuideResponse == nil {
-		return nil, errors.New("the server returned an empty response")
+		return nil, errEmptyResponse
 	}
 	return toSaved(resp.PolicyGuideResponse), nil
 }

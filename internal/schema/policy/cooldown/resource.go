@@ -399,13 +399,19 @@ func formatKey(block map[string]interface{}) string {
 	return fmt.Sprintf("%q", block["format"])
 }
 
-func stringSetSchema(description string, required bool, elemValidate schema.SchemaValidateFunc) *schema.Schema {
+// stringSetSchema builds a set-of-strings attribute. Elements are validated
+// with validation.StringIsNotEmpty unless an elemValidate is given.
+func stringSetSchema(description string, required bool, elemValidate ...schema.SchemaValidateFunc) *schema.Schema {
+	var validate schema.SchemaValidateFunc = validation.StringIsNotEmpty
+	if len(elemValidate) > 0 {
+		validate = elemValidate[0]
+	}
 	s := &schema.Schema{
 		Type:        schema.TypeSet,
 		Description: description,
 		Elem: &schema.Schema{
 			Type:         schema.TypeString,
-			ValidateFunc: elemValidate,
+			ValidateFunc: validate,
 		},
 	}
 	if required {
@@ -425,7 +431,7 @@ func exemptionSchema(description, listAttr, listDescription string, byPackage bo
 			Required:     true,
 			ValidateFunc: validation.StringInSlice(cooldownFormats, false),
 		},
-		listAttr: stringSetSchema(listDescription, true, validation.StringIsNotEmpty),
+		listAttr: stringSetSchema(listDescription, true),
 	}
 	if byPackage {
 		block["package"] = &schema.Schema{
@@ -498,12 +504,10 @@ func ResourceCooldownPolicy() *schema.Resource {
 				true, validation.StringInSlice(cooldownFormats, false),
 			),
 			"included_repositories": stringSetSchema(
-				"Slugs of repositories the cooldown is limited to. Empty means all repositories.",
-				false, validation.StringIsNotEmpty,
+				"Slugs of repositories the cooldown is limited to. Empty means all repositories.", false,
 			),
 			"excluded_repositories": stringSetSchema(
-				"Slugs of repositories exempt from the cooldown.",
-				false, validation.StringIsNotEmpty,
+				"Slugs of repositories exempt from the cooldown.", false,
 			),
 			"include_cached_packages": {
 				Type: schema.TypeBool,
