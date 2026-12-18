@@ -207,6 +207,14 @@ func (a *cooldownAPI) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		a.hideActionRemoved = false
 		a.writePolicy(w, http.StatusOK, append(append([]map[string]string{}, a.warnings...), a.actionWarnings...))
+	case path == base+"/"+fixtureSlug && r.Method == http.MethodGet:
+		// The non-guide policy lookup the provider falls back to when the guide
+		// is unavailable. It answers even while getError fails the guide GET.
+		if !a.exists {
+			a.writeError(w, fixtureError{http.StatusNotFound, "not_found", "Not found."})
+			return
+		}
+		a.writePolicy(w, http.StatusOK, nil)
 	case path == base+"/"+fixtureSlug && r.Method == http.MethodDelete:
 		a.exists = false
 		a.deletes++
@@ -568,6 +576,42 @@ func TestCooldownPolicyFixtureDeletedOutsideTerraform(t *testing.T) {
 					}
 					return nil
 				},
+			},
+		},
+	})
+}
+
+func TestCooldownPolicyFixtureUnavailableGuide(t *testing.T) {
+	t.Parallel()
+	api, p := newCooldownAPI(t)
+
+	resource.UnitTest(t, resource.TestCase{
+		Providers: map[string]*schema.Provider{"cloudsmith": p},
+		Steps: []resource.TestStep{
+			{Config: minimalConfig(7)},
+			{
+				// The guide 404s but the policy still exists: planning must stop
+				// rather than drop a live policy from state and recreate it.
+				PreConfig: func() {
+					api.mu.Lock()
+					api.getError = &fixtureError{
+						status: http.StatusNotFound,
+						detail: "This feature is not available for this workspace.",
+					}
+					api.mu.Unlock()
+				},
+				Config:      minimalConfig(7),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`still exists`),
+			},
+			{
+				// Restore guide access so the framework's destroy can read.
+				PreConfig: func() {
+					api.mu.Lock()
+					api.getError = nil
+					api.mu.Unlock()
+				},
+				Config: minimalConfig(7),
 			},
 		},
 	})

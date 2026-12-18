@@ -92,10 +92,18 @@ func resourceCooldownPolicyRead(ctx context.Context, d *schema.ResourceData, m i
 	guide, err := readGuide(ctx, pc, workspace, d.Id())
 	if err != nil {
 		if statusCode(err) == http.StatusNotFound {
-			// Also returned when index controls are off for the workspace;
-			// the API doesn't let the two cases be told apart.
-			d.SetId("")
-			return nil
+			// The guide also 404s when the workspace lacks policy-as-code
+			// access, even though the policy still exists. Confirm it is really
+			// gone before dropping it from state, so a plan downgrade or a
+			// transient 404 can't silently orphan a live policy.
+			if _, lookupErr := pc.V2ApiClient.Workspaces.WorkspacesPoliciesRetrieve(ctx, d.Id(), workspace); lookupErr != nil {
+				if statusCode(lookupErr) == http.StatusNotFound {
+					d.SetId("")
+					return nil
+				}
+				return diag.Errorf("checking cooldown policy %q in workspace %q: %s", d.Id(), workspace, formatError(lookupErr))
+			}
+			return diag.Errorf("cooldown policy %q still exists in workspace %q but its cooldown settings are unavailable; confirm the workspace has policy-as-code access, then retry", d.Id(), workspace)
 		}
 		return readErrorDiags(workspace, d.Id(), err)
 	}
