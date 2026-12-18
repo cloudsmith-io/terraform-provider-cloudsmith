@@ -500,6 +500,42 @@ resource "cloudsmith_cooldown_policy" "test" {
 	})
 }
 
+func TestCooldownPolicyFixtureIgnoredDescription(t *testing.T) {
+	t.Parallel()
+	api, p := newCooldownAPI(t)
+	config := func(days int) string {
+		return fmt.Sprintf(`
+resource "cloudsmith_cooldown_policy" "test" {
+  workspace        = %q
+  cooldown_days    = %d
+  included_formats = ["npm"]
+  description      = ""
+  lifecycle {
+    ignore_changes = [description]
+  }
+}
+`, fixtureWorkspace, days)
+	}
+
+	resource.UnitTest(t, resource.TestCase{
+		Providers: map[string]*schema.Provider{"cloudsmith": p},
+		Steps: []resource.TestStep{
+			{Config: config(7)},
+			{
+				// A description set outside Terraform must survive a change to
+				// another attribute, because ignore_changes covers it.
+				PreConfig: func() {
+					api.mu.Lock()
+					api.body["description"] = "Keep this note"
+					api.mu.Unlock()
+				},
+				Config: config(14),
+				Check:  resource.TestCheckResourceAttr(resourceAddr, "description", "Keep this note"),
+			},
+		},
+	})
+}
+
 func TestCooldownPolicyFixtureServerDefaults(t *testing.T) {
 	t.Parallel()
 	_, p := newCooldownAPI(t)

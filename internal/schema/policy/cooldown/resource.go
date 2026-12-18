@@ -134,17 +134,16 @@ func resourceCooldownPolicyUpdate(ctx context.Context, d *schema.ResourceData, m
 		Enabled:   d.Get("enabled").(bool),
 		Variables: expandVariables(d),
 	}
-	// d.Get gives the planned value, which honors ignore_changes. But an
-	// Optional+Computed "" reads back as the prior value, so clearing the
-	// description to "" needs the raw config. Consult it only for that clear
-	// case: a non-empty config value must not override the plan, or a change to
-	// another attribute would overwrite a description kept by ignore_changes.
-	// (A literal `description = ""` with ignore_changes on it still clears,
-	// since the raw config bypasses ignore_changes; that combination is
-	// contradictory and not worth special-casing.)
+	// The planned value already honors lifecycle.ignore_changes, so prefer it.
+	// An Optional+Computed "" can read back as the prior value or plan unknown,
+	// so fall back to the raw config only to tell an explicit clear from unset.
 	description := d.Get("description").(string)
-	if v, ok := configString(d, "description"); ok && v == "" {
-		description = ""
+	if plan := d.GetRawPlan(); plan.IsKnown() && !plan.IsNull() {
+		if v := plan.GetAttr("description"); v.IsKnown() && !v.IsNull() {
+			description = v.AsString()
+		} else if configured, ok := configString(d, "description"); ok && configured == "" {
+			description = ""
+		}
 	}
 	setDescription(&body, description)
 
@@ -413,12 +412,18 @@ func rejectDuplicateExemptions(_ context.Context, diff *schema.ResourceDiff, _ i
 
 // planClearedDescription plans `description = ""` as a change. The SDK reads
 // an empty string the same as an unset Optional+Computed attribute, so
-// without this the description could never be cleared after create.
+// without this the description could never be cleared after create. It reads
+// the planned value, not the raw config, so a description kept by
+// ignore_changes is not forced to clear.
 func planClearedDescription(_ context.Context, diff *schema.ResourceDiff, _ interface{}) error {
 	if diff.Id() == "" {
 		return nil
 	}
-	v := diff.GetRawConfig().GetAttr("description")
+	plan := diff.GetRawPlan()
+	if !plan.IsKnown() || plan.IsNull() {
+		return nil
+	}
+	v := plan.GetAttr("description")
 	if !v.IsKnown() || v.IsNull() || v.AsString() != "" {
 		return nil
 	}
