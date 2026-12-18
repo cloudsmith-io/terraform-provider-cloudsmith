@@ -148,11 +148,7 @@ func (a *cooldownAPI) serve(w http.ResponseWriter, r *http.Request) {
 			"description": defaultDesc,
 			"enabled":     true,
 		}
-		for _, k := range []string{"name", "description", "enabled"} {
-			if v, ok := req[k]; ok {
-				a.body[k] = v
-			}
-		}
+		a.storeWritable(req)
 		vars := defaultVariables()
 		for k, v := range req["variables"].(map[string]interface{}) {
 			vars[k] = v
@@ -194,11 +190,7 @@ func (a *cooldownAPI) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		a.snapshotForStaleRead()
 		a.puts = append(a.puts, req)
-		for _, k := range []string{"name", "description", "enabled"} {
-			if v, ok := req[k]; ok {
-				a.body[k] = v
-			}
-		}
+		a.storeWritable(req)
 		if vars, ok := req["variables"].(map[string]interface{}); ok {
 			stored := a.body["variables"].(map[string]interface{})
 			for k, v := range vars {
@@ -234,6 +226,19 @@ func (a *cooldownAPI) decode(w http.ResponseWriter, r *http.Request, into *map[s
 		return false
 	}
 	return true
+}
+
+// storeWritable copies the writable fields from a request into the policy. It
+// trims outer whitespace from name and description, as the real API does.
+func (a *cooldownAPI) storeWritable(req map[string]interface{}) {
+	for _, k := range []string{"name", "description", "enabled"} {
+		if v, ok := req[k]; ok {
+			if s, isStr := v.(string); isStr && k != "enabled" {
+				v = strings.TrimSpace(s)
+			}
+			a.body[k] = v
+		}
+	}
 }
 
 func (a *cooldownAPI) writePolicy(w http.ResponseWriter, status int, warnings []map[string]string) {
@@ -751,6 +756,85 @@ resource "cloudsmith_cooldown_policy" "test" {
 `, fixtureWorkspace),
 			PlanOnly:    true,
 			ExpectError: regexp.MustCompile(`exempt_package_names: format "npm" appears in more than one block`),
+		}},
+	})
+}
+
+func TestCooldownPolicyFixtureRejectsRedundantVersionExemption(t *testing.T) {
+	t.Parallel()
+	_, p := newCooldownAPI(t)
+
+	resource.UnitTest(t, resource.TestCase{
+		Providers: map[string]*schema.Provider{"cloudsmith": p},
+		Steps: []resource.TestStep{{
+			// Exempting every version and then one version of the same package
+			// is contradictory; the API rejects it, so the plan must too.
+			Config: fmt.Sprintf(`
+resource "cloudsmith_cooldown_policy" "test" {
+  workspace        = %q
+  cooldown_days    = 7
+  included_formats = ["npm"]
+
+  exempt_package_names {
+    format = "npm"
+    names  = ["lodash"]
+  }
+
+  exempt_package_versions {
+    format   = "npm"
+    package  = "lodash"
+    versions = ["4.17.21"]
+  }
+}
+`, fixtureWorkspace),
+			PlanOnly:    true,
+			ExpectError: regexp.MustCompile(`all versions of npm package "lodash" are already exempt`),
+		}},
+	})
+}
+
+func TestCooldownPolicyFixtureRejectsRepositoryPath(t *testing.T) {
+	t.Parallel()
+	_, p := newCooldownAPI(t)
+
+	resource.UnitTest(t, resource.TestCase{
+		Providers: map[string]*schema.Provider{"cloudsmith": p},
+		Steps: []resource.TestStep{{
+			// A repository path must fail validation, not reach apply. A package
+			// prefix with a slash stays valid, so the rule is repository-only.
+			Config: fmt.Sprintf(`
+resource "cloudsmith_cooldown_policy" "test" {
+  workspace             = %q
+  cooldown_days         = 7
+  included_formats      = ["npm"]
+  included_repositories = ["acme/tools"]
+}
+`, fixtureWorkspace),
+			PlanOnly:    true,
+			ExpectError: regexp.MustCompile(`repository slug`),
+		}},
+	})
+}
+
+func TestCooldownPolicyFixtureTrimsPaddedFields(t *testing.T) {
+	t.Parallel()
+	_, p := newCooldownAPI(t)
+
+	resource.UnitTest(t, resource.TestCase{
+		Providers: map[string]*schema.Provider{"cloudsmith": p},
+		// The API trims outer whitespace from name and description. Without a
+		// diff suppressor the post-apply plan would be non-empty, re-adding the
+		// padding on every refresh; this step's idempotency check guards that.
+		Steps: []resource.TestStep{{
+			Config: fmt.Sprintf(`
+resource "cloudsmith_cooldown_policy" "test" {
+  workspace        = %q
+  cooldown_days    = 7
+  included_formats = ["npm"]
+  name             = "Release hold "
+  description      = "  Hold npm releases  "
+}
+`, fixtureWorkspace),
 		}},
 	})
 }

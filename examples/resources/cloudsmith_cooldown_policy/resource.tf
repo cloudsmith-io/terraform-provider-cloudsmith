@@ -4,7 +4,7 @@
 resource "cloudsmith_cooldown_policy" "cooldown" {
   workspace        = "my-workspace"
   cooldown_days    = 14
-  included_formats = ["npm", "python"]
+  included_formats = ["maven", "npm", "python"]
   enabled          = true
 
   excluded_repositories = ["internal-tools"]

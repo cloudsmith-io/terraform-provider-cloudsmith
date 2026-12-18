@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -407,6 +408,30 @@ func rejectDuplicateExemptions(_ context.Context, diff *schema.ResourceDiff, _ i
 			seen[key] = true
 		}
 	}
+	return rejectRedundantVersions(diff)
+}
+
+// rejectRedundantVersions stops a version exemption that an all-versions name
+// exemption already covers for the same format and package, which the API
+// rejects at apply. A package with the same name in another format is allowed.
+func rejectRedundantVersions(diff *schema.ResourceDiff) error {
+	allVersions := map[[2]string]bool{}
+	for _, raw := range diff.Get("exempt_package_names").(*schema.Set).List() {
+		block := raw.(map[string]interface{})
+		format := block["format"].(string)
+		for _, name := range stringSet(block["names"]) {
+			if format != "" && name != "" {
+				allVersions[[2]string{format, name}] = true
+			}
+		}
+	}
+	for _, raw := range diff.Get("exempt_package_versions").(*schema.Set).List() {
+		block := raw.(map[string]interface{})
+		format, name := block["format"].(string), block["package"].(string)
+		if allVersions[[2]string{format, name}] {
+			return fmt.Errorf("all versions of %s package %q are already exempt; remove the version block or the all-versions exemption", format, name)
+		}
+	}
 	return nil
 }
 
@@ -471,6 +496,22 @@ func stringSetSchema(description string, required bool) *schema.Schema {
 	return s
 }
 
+// repositorySetSchema is stringSetSchema whose elements must be repository
+// slugs: a path, a leading hyphen or a slug over 50 characters is rejected at
+// plan time instead of at apply. It applies only to the repository lists, so
+// package prefixes such as `@acme/` keep their slash.
+func repositorySetSchema(description string) *schema.Schema {
+	s := stringSetSchema(description, false)
+	s.Elem = &schema.Schema{
+		Type: schema.TypeString,
+		ValidateFunc: validation.StringMatch(
+			regexp.MustCompile("^[a-z0-9_][a-z0-9_-]{0,49}$"),
+			"Use a repository slug of 1 to 50 lowercase letters, digits, underscores or hyphens. It cannot start with a hyphen.",
+		),
+	}
+	return s
+}
+
 func exemptionSchema(description, listAttr, listDescription string, byPackage bool) *schema.Schema {
 	block := map[string]*schema.Schema{
 		"format": {
@@ -499,6 +540,12 @@ func exemptionSchema(description, listAttr, listDescription string, byPackage bo
 
 //nolint:funlen
 func ResourceCooldownPolicy() *schema.Resource {
+	// The API trims outer whitespace from name and description, so a value with
+	// leading or trailing spaces would otherwise re-plan on every refresh. Empty
+	// values are left to the description-clearing logic.
+	trimmed := func(_ string, old, next string, _ *schema.ResourceData) bool {
+		return old == strings.TrimSpace(next) && old != ""
+	}
 	return &schema.Resource{
 		Description: "Manages a cooldown policy, which hides newly published packages for a set number of days. " +
 			"You set the policy's options here instead of writing Rego, and Cloudsmith adds the action that hides matching packages. " +
@@ -523,17 +570,19 @@ func ResourceCooldownPolicy() *schema.Resource {
 				ValidateFunc: validation.StringIsNotEmpty,
 			},
 			"name": {
-				Type:         schema.TypeString,
-				Description:  "The name of the policy. Defaults to `Cooldown period` when omitted.",
-				Optional:     true,
-				Computed:     true,
-				ValidateFunc: validation.StringIsNotEmpty,
+				Type:             schema.TypeString,
+				Description:      "The name of the policy. Defaults to `Cooldown period` when omitted.",
+				Optional:         true,
+				Computed:         true,
+				DiffSuppressFunc: trimmed,
+				ValidateFunc:     validation.StringIsNotEmpty,
 			},
 			"description": {
-				Type:        schema.TypeString,
-				Description: "The description of the policy. Defaults to the API's standard description; set it to `\"\"` for none.",
-				Optional:    true,
-				Computed:    true,
+				Type:             schema.TypeString,
+				Description:      "The description of the policy. Defaults to the API's standard description; set it to `\"\"` for none.",
+				Optional:         true,
+				Computed:         true,
+				DiffSuppressFunc: trimmed,
 			},
 			"enabled": {
 				Type:        schema.TypeBool,
@@ -557,11 +606,11 @@ func ResourceCooldownPolicy() *schema.Resource {
 					ValidateFunc: validation.StringInSlice(cooldownFormats, false),
 				},
 			},
-			"included_repositories": stringSetSchema(
-				"Slugs of repositories the cooldown is limited to. Empty means all repositories.", false,
+			"included_repositories": repositorySetSchema(
+				"Slugs of repositories the cooldown is limited to. Empty means all repositories.",
 			),
-			"excluded_repositories": stringSetSchema(
-				"Slugs of repositories exempt from the cooldown.", false,
+			"excluded_repositories": repositorySetSchema(
+				"Slugs of repositories exempt from the cooldown.",
 			),
 			"include_cached_packages": {
 				Type: schema.TypeBool,
