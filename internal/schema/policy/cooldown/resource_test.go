@@ -15,6 +15,7 @@ import (
 
 	"github.com/cloudsmith-io/terraform-provider-cloudsmith/internal/acctest"
 	"github.com/cloudsmith-io/terraform-provider-cloudsmith/internal/schema/policy/cooldown"
+	"github.com/cloudsmith-io/terraform-provider-cloudsmith/internal/util"
 )
 
 // testAccCooldownPolicyPreCheck skips the test when the workspace already has
@@ -87,6 +88,9 @@ func TestAccCooldownPolicy_lifecycle(t *testing.T) {
 					if err := cooldown.SetCooldownDays(ctx, pc, workspace, slugPerm, 30); err != nil {
 						t.Fatalf("editing policy outside Terraform: %v", err)
 					}
+					// GETs go to a read replica. Wait until it has the edit, so
+					// Terraform's refresh sees it.
+					waitForCooldownDays(ctx, t, pc, workspace, slugPerm, 30)
 				},
 				Config:             testAccCooldownPolicyConfigMinimal(workspace),
 				PlanOnly:           true,
@@ -116,6 +120,21 @@ func TestAccCooldownPolicy_lifecycle(t *testing.T) {
 			},
 		},
 	})
+}
+
+func waitForCooldownDays(ctx context.Context, t *testing.T, pc *util.ProviderConfig, workspace, slugPerm string, want int) {
+	t.Helper()
+	for {
+		days, err := cooldown.ReadCooldownDays(ctx, pc, workspace, slugPerm)
+		if err == nil && days == want {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("waiting for cooldown_days %d on the read replica: last read %d, error %v", want, days, err)
+		case <-time.After(time.Second):
+		}
+	}
 }
 
 func testAccCooldownPolicyConfigFull(workspace string) string {

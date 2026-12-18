@@ -68,8 +68,13 @@ type guideWarning struct {
 
 // guideSaved is the part of the POST and PUT response the resource uses.
 type guideSaved struct {
-	SlugPerm string
-	Warnings []guideWarning
+	SlugPerm    string
+	Name        string
+	Description *string
+	// Enabled is nil if the response leaves it out.
+	Enabled       *bool
+	HasHideAction bool
+	Warnings      []guideWarning
 }
 
 func createGuide(ctx context.Context, pc *util.ProviderConfig, workspace string, body guideWrite) (*guideSaved, error) {
@@ -176,7 +181,21 @@ func (w guideWrite) description() optionalnullable.OptionalNullable[string] {
 }
 
 func toSaved(p *components.PolicyGuideResponse) *guideSaved {
-	return &guideSaved{SlugPerm: p.SlugPerm, Warnings: toWarnings(p.Warnings)}
+	saved := &guideSaved{
+		SlugPerm: p.SlugPerm,
+		Name:     p.Name,
+		Enabled:  p.Enabled,
+		Warnings: toWarnings(p.Warnings),
+	}
+	if description, ok := p.Description.Get(); ok {
+		saved.Description = description
+	}
+	for _, action := range p.Actions {
+		if a := action.SetPackageStatePolicyActionTyped; a != nil && a.PackageState == components.PackageStateEnumHidden {
+			saved.HasHideAction = true
+		}
+	}
+	return saved
 }
 
 func toWarnings(in []components.GuideWarning) []guideWarning {

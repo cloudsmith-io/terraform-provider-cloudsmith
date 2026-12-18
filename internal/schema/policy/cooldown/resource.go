@@ -70,7 +70,8 @@ func resourceCooldownPolicyCreate(ctx context.Context, d *schema.ResourceData, m
 		return diag.Errorf("creating cooldown policy in workspace %q: the response had no slug_perm", workspace)
 	}
 	d.SetId(saved.SlugPerm)
-	return mergeDiags(warningDiags(saved.Warnings), resourceCooldownPolicyRead(ctx, d, m))
+	setSavedState(d, saved, body.Enabled)
+	return warningDiags(saved.Warnings)
 }
 
 func resourceCooldownPolicyRead(ctx context.Context, d *schema.ResourceData, m interface{}) diag.Diagnostics {
@@ -126,7 +127,8 @@ func resourceCooldownPolicyUpdate(ctx context.Context, d *schema.ResourceData, m
 	if err != nil {
 		return diag.Errorf("updating cooldown policy %q in workspace %q: %s", d.Id(), workspace, formatError(err))
 	}
-	return mergeDiags(warningDiags(saved.Warnings), resourceCooldownPolicyRead(ctx, d, m))
+	setSavedState(d, saved, body.Enabled)
+	return warningDiags(saved.Warnings)
 }
 
 func resourceCooldownPolicyDelete(ctx context.Context, d *schema.ResourceData, m interface{}) diag.Diagnostics {
@@ -199,24 +201,24 @@ func warningDiags(warnings []guideWarning) diag.Diagnostics {
 	return diags
 }
 
-// mergeDiags appends b to a, skipping diagnostics already in a. A create or
-// update returns the action warnings in its response, and the read after it
-// returns them again.
-func mergeDiags(a, b diag.Diagnostics) diag.Diagnostics {
-	type key struct {
-		severity        diag.Severity
-		summary, detail string
+// setSavedState sets state from a create or update response, rather than
+// reading the policy back. The API serves GETs from a read replica, so a read
+// straight after a write can return the old policy, or a 404 for a new one.
+// The settings were all sent in the request, so they are already in state;
+// only the fields the server fills in are set here.
+func setSavedState(d *schema.ResourceData, saved *guideSaved, enabled bool) {
+	_ = d.Set("slug_perm", saved.SlugPerm)
+	_ = d.Set("name", saved.Name)
+	description := ""
+	if saved.Description != nil {
+		description = *saved.Description
 	}
-	seen := map[key]bool{}
-	for _, d := range a {
-		seen[key{d.Severity, d.Summary, d.Detail}] = true
+	_ = d.Set("description", description)
+	if saved.Enabled != nil {
+		enabled = *saved.Enabled
 	}
-	for _, d := range b {
-		if !seen[key{d.Severity, d.Summary, d.Detail}] {
-			a = append(a, d)
-		}
-	}
-	return a
+	_ = d.Set("enabled", enabled)
+	_ = d.Set("has_hide_action", saved.HasHideAction)
 }
 
 func expandVariables(d *schema.ResourceData) guideVariables {

@@ -24,17 +24,3 @@ func TestWarningDiags(t *testing.T) {
 		t.Errorf("detail = %q, want %q", diags[0].Detail, want)
 	}
 }
-
-func TestMergeDiagsSkipsDuplicates(t *testing.T) {
-	t.Parallel()
-	put := warningDiags([]guideWarning{
-		{Field: "exempt_package_prefixes", Format: "npm", Value: "@", Code: "shortPrefix", Message: "Prefix is very short."},
-		{Field: "actions", Value: "act", Code: "setStateActionNotHidden", Message: "Not hidden."},
-	})
-	read := warningDiags([]guideWarning{
-		{Field: "actions", Value: "act", Code: "setStateActionNotHidden", Message: "Not hidden."},
-	})
-	if got := mergeDiags(put, read); len(got) != 2 {
-		t.Fatalf("mergeDiags = %#v, want the two distinct warnings", got)
-	}
-}

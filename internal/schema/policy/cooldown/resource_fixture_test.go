@@ -55,11 +55,42 @@ type cooldownAPI struct {
 	// actionWarnings flag set-state actions other than HIDDEN. GET and PUT
 	// return them.
 	actionWarnings []map[string]string
+	// staleNextRead makes GETs after the next write return the policy as it
+	// was before the write, as a lagging read replica would, until catchUp is
+	// called. For a create, those GETs are 404s.
+	staleNextRead bool
+	stale         *staleSnapshot
 	// postAttempts counts every POST, including ones the server refused.
 	postAttempts int
 	// loseNextPostResponse commits the next POST but answers 502, as a proxy
 	// that dropped the real response would.
 	loseNextPostResponse bool
+}
+
+type staleSnapshot struct {
+	exists bool
+	body   map[string]interface{}
+}
+
+// snapshotForStaleRead records the policy as it is before a write, if a
+// stale read was asked for.
+func (a *cooldownAPI) snapshotForStaleRead() {
+	if !a.staleNextRead {
+		return
+	}
+	a.staleNextRead = false
+	a.stale = &staleSnapshot{exists: a.exists}
+	if a.exists {
+		a.stale.body = sortedBody(a.body)
+	}
+}
+
+// catchUp ends a stale read: the replica has the latest write.
+func (a *cooldownAPI) catchUp(*terraform.State) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.stale = nil
+	return nil
 }
 
 type fixtureError struct {
@@ -111,6 +142,7 @@ func (a *cooldownAPI) serve(w http.ResponseWriter, r *http.Request) {
 			a.writeError(w, fixtureError{http.StatusConflict, "", "A workspace can have only one index-applicable policy."})
 			return
 		}
+		a.snapshotForStaleRead()
 		a.body = map[string]interface{}{
 			"name":        defaultName,
 			"description": defaultDesc,
@@ -139,11 +171,15 @@ func (a *cooldownAPI) serve(w http.ResponseWriter, r *http.Request) {
 			a.writeError(w, *a.getError)
 			return
 		}
-		if !a.exists {
+		exists, current := a.exists, a.body
+		if a.stale != nil {
+			exists, current = a.stale.exists, a.stale.body
+		}
+		if !exists {
 			a.writeError(w, fixtureError{http.StatusNotFound, "not_found", "Not found."})
 			return
 		}
-		body := sortedBody(a.body)
+		body := sortedBody(current)
 		body["has_hide_action"] = !a.hideActionRemoved
 		body["warnings"] = append([]map[string]string{}, a.actionWarnings...)
 		_ = json.NewEncoder(w).Encode(body)
@@ -156,6 +192,7 @@ func (a *cooldownAPI) serve(w http.ResponseWriter, r *http.Request) {
 		if !a.decode(w, r, &req) {
 			return
 		}
+		a.snapshotForStaleRead()
 		a.puts = append(a.puts, req)
 		for _, k := range []string{"name", "description", "enabled"} {
 			if v, ok := req[k]; ok {
@@ -207,9 +244,26 @@ func (a *cooldownAPI) writePolicy(w http.ResponseWriter, status int, warnings []
 		"created_at":  "2026-12-16T00:00:00Z",
 		"updated_at":  "2026-12-16T00:00:00Z",
 		"guide":       "cooldown",
-		"actions":     []interface{}{},
+		"actions":     a.actions(),
 		"warnings":    warnings,
 	})
+}
+
+// actions returns the policy's actions as a write response lists them: the
+// HIDDEN action, which every write adds if it's missing.
+func (a *cooldownAPI) actions() []interface{} {
+	if a.hideActionRemoved {
+		return []interface{}{}
+	}
+	return []interface{}{map[string]interface{}{
+		"action_type":   "SetPackageState",
+		"slug_perm":     "hide-action",
+		"precedence":    1,
+		"created_at":    "2026-12-16T00:00:00Z",
+		"updated_at":    "2026-12-16T00:00:00Z",
+		"effect":        "SetPackageState",
+		"package_state": "HIDDEN",
+	}}
 }
 
 func (a *cooldownAPI) writeError(w http.ResponseWriter, e fixtureError) {
@@ -808,4 +862,50 @@ func TestCooldownPolicyFixtureUpdateShowsEachWarningOnce(t *testing.T) {
 	if fmt.Sprint(summaries) != fmt.Sprint(want) {
 		t.Errorf("warnings = %q, want %q", summaries, want)
 	}
+}
+
+// The API serves GETs from a read replica, so a read straight after a write
+// can return the old policy. Create and update must not depend on one.
+func TestCooldownPolicyFixtureStaleReadAfterUpdate(t *testing.T) {
+	t.Parallel()
+	api, p := newCooldownAPI(t)
+
+	resource.UnitTest(t, resource.TestCase{
+		Providers: map[string]*schema.Provider{"cloudsmith": p},
+		Steps: []resource.TestStep{
+			{Config: minimalConfig(7)},
+			{
+				PreConfig: func() {
+					api.mu.Lock()
+					defer api.mu.Unlock()
+					api.staleNextRead = true
+				},
+				Config: minimalConfig(8),
+				Check: resource.ComposeTestCheckFunc(
+					api.catchUp,
+					resource.TestCheckResourceAttr(resourceAddr, "cooldown_days", "8"),
+				),
+			},
+		},
+	})
+}
+
+func TestCooldownPolicyFixtureStaleReadAfterCreate(t *testing.T) {
+	t.Parallel()
+	api, p := newCooldownAPI(t)
+	api.staleNextRead = true
+
+	resource.UnitTest(t, resource.TestCase{
+		Providers: map[string]*schema.Provider{"cloudsmith": p},
+		Steps: []resource.TestStep{{
+			Config: minimalConfig(7),
+			Check: resource.ComposeTestCheckFunc(
+				api.catchUp,
+				resource.TestCheckResourceAttr(resourceAddr, "slug_perm", fixtureSlug),
+				resource.TestCheckResourceAttr(resourceAddr, "name", defaultName),
+				resource.TestCheckResourceAttr(resourceAddr, "description", defaultDesc),
+				resource.TestCheckResourceAttr(resourceAddr, "has_hide_action", "true"),
+			),
+		}},
+	})
 }
