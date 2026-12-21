@@ -21,6 +21,8 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
+
+	"github.com/cloudsmith-io/terraform-provider-cloudsmith/internal/util"
 )
 
 func TestOIDCTokenSourceCachesAndRefreshesBeforeExpiry(t *testing.T) {
@@ -406,8 +408,8 @@ func TestIsJWT(t *testing.T) {
 		"eyJhbGciOiJ9":  false,
 		"eyJa.eyJb.c.d": false,
 	} {
-		if got := isJWT(token); got != want {
-			t.Errorf("isJWT(%q) = %v, want %v", token, got, want)
+		if got := util.IsJWT(token); got != want {
+			t.Errorf("IsJWT(%q) = %v, want %v", token, got, want)
 		}
 	}
 }
