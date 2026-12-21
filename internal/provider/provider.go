@@ -24,6 +24,7 @@ import (
 	cloudsmithpackage "github.com/cloudsmith-io/terraform-provider-cloudsmith/internal/schema/pkg"
 	policy "github.com/cloudsmith-io/terraform-provider-cloudsmith/internal/schema/policy"
 	policyaction "github.com/cloudsmith-io/terraform-provider-cloudsmith/internal/schema/policy/action"
+	cooldownpolicy "github.com/cloudsmith-io/terraform-provider-cloudsmith/internal/schema/policy/cooldown"
 	licensepolicy "github.com/cloudsmith-io/terraform-provider-cloudsmith/internal/schema/policy/license"
 	packagedeny "github.com/cloudsmith-io/terraform-provider-cloudsmith/internal/schema/policy/packagedeny"
 	vulnerabilitypolicy "github.com/cloudsmith-io/terraform-provider-cloudsmith/internal/schema/policy/vulnerability"
@@ -131,6 +132,7 @@ func Provider() *schema.Provider {
 			"cloudsmith_package_deny_policy":       packagedeny.PackageDenyPolicy(),
 			"cloudsmith_oidc":                      oidc.ResourceOIDC(),
 			"cloudsmith_policy":                    policy.ResourcePolicy(),
+			"cloudsmith_cooldown_policy":           cooldownpolicy.ResourceCooldownPolicy(),
 			"cloudsmith_policy_action":             policyaction.ResourcePolicyAction(),
 			"cloudsmith_manage_team":               teammanage.ResourceManageTeam(),
 			"cloudsmith_saml":                      saml.ResourceSAML(),
