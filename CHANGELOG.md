@@ -13,6 +13,7 @@
 
 ### Fixed
 
+* **data-source:** `cloudsmith_package` with `download = true` sends a JWT credential, such as an OIDC-exchanged token or a SAML token, to the download domain (`dl.cloudsmith.io` or a custom download domain) as `Authorization: Bearer`. Before, it sent every credential as `Authorization: Token`, so the package lookup succeeded and the download returned a 401. API keys are still sent as `Token`. With OIDC, a download that returns a 401 now discards that token and retries once with a freshly exchanged one, as API requests already did. ([#321](https://github.com/cloudsmith-io/terraform-provider-cloudsmith/issues/321))
 * **resource:** `cloudsmith_api_key_rule` supports `enforce_refresh` again. Cloudsmith restored automatic API key rotation, so the setting is no longer deprecated, `true` is accepted, and it is sent to the API on create and update. Omitting it leaves the rule's current setting unchanged.
 * **docs:** Add a description and example usage for `cloudsmith_api_key_rule`.
 * **resource:** `cloudsmith_package_deny_policy` ignores a difference in letter case in `package_query`. Cloudsmith stores the query in lowercase. Before, a query with capitals such as `format:npm AND name:^Example` showed an in-place update on every plan.
