@@ -145,35 +145,30 @@ func dataSourcePackageRead(d *schema.ResourceData, m interface{}) error {
 }
 
 func DownloadPackage(downloadUrl string, downloadDir string, pc *util.ProviderConfig, bustCache bool) (string, error) {
-	req, err := http.NewRequest(http.MethodGet, downloadUrl, nil)
+	requestURL, err := url.Parse(downloadUrl)
 	if err != nil {
 		return "", err
 	}
-
-	apiKey, err := pc.GetAPIKey()
-	if err != nil {
-		return "", err
+	if bustCache {
+		queryValues := requestURL.Query()
+		queryValues.Set("time", strconv.FormatInt(time.Now().Unix(), 10))
+		requestURL.RawQuery = queryValues.Encode()
 	}
-	req.Header.Add("Authorization", fmt.Sprintf("Token %s", apiKey))
 
 	client := pc.APIClient.GetConfig().HTTPClient
-	if bustCache {
-		timestamp := time.Now().Unix()
-		parsedURL, err := url.Parse(downloadUrl)
+	resp, used, err := getPackage(client, requestURL.String(), pc)
+	if err != nil {
+		return "", err
+	}
+	// The download domain is not the API host, so apiKeyTransport's 401 retry
+	// does not cover it. Replace a rejected OIDC token here the same way.
+	if invalidator, ok := pc.Tokens.(util.TokenInvalidator); ok && resp.StatusCode == http.StatusUnauthorized {
+		resp.Body.Close()
+		invalidator.InvalidateToken(used)
+		resp, _, err = getPackage(client, requestURL.String(), pc)
 		if err != nil {
 			return "", err
 		}
-
-		queryValues := parsedURL.Query()
-		queryValues.Set("time", strconv.FormatInt(timestamp, 10))
-		parsedURL.RawQuery = queryValues.Encode()
-
-		req.URL = parsedURL
-	}
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", err
 	}
 	defer resp.Body.Close()
 
@@ -197,6 +192,25 @@ func DownloadPackage(downloadUrl string, downloadDir string, pc *util.ProviderCo
 	}
 
 	return outputPath, nil
+}
+
+// getPackage requests a package file with the current credential and returns
+// the credential it sent, so a 401 retry discards only that one.
+func getPackage(client *http.Client, downloadUrl string, pc *util.ProviderConfig) (*http.Response, string, error) {
+	req, err := http.NewRequest(http.MethodGet, downloadUrl, nil)
+	if err != nil {
+		return nil, "", err
+	}
+	apiKey, err := pc.GetAPIKey()
+	if err != nil {
+		return nil, "", err
+	}
+	req.Header.Set("Authorization", util.DownloadAuthorization(apiKey))
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, "", err
+	}
+	return resp, apiKey, nil
 }
 
 func calculateChecksums(filePath string) (Checksums, error) {

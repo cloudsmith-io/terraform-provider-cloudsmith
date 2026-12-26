@@ -70,6 +70,10 @@ type oidcTokenSource struct {
 
 func (s *oidcTokenSource) canRetryAuth() bool { return true }
 
+// InvalidateToken implements util.TokenInvalidator so a package download, which
+// does not go through apiKeyTransport's 401 retry, can discard a rejected token.
+func (s *oidcTokenSource) InvalidateToken(used string) { s.invalidate(used) }
+
 // invalidate drops the cached token only when it is still the one the caller
 // used. Without that check, N requests failing a 401 in parallel would each
 // discard the token a sibling had already refreshed, forcing N exchanges.
@@ -298,10 +302,6 @@ func openIDServerURL(apiHost string) (string, error) {
 		out = strings.TrimSuffix(out, "/")
 	}
 	return out, nil
-}
-
-func isJWT(token string) bool {
-	return strings.HasPrefix(token, "eyJ") && strings.Count(token, ".") == 2
 }
 
 func jwtExpiry(token string) time.Time {
